@@ -76,7 +76,7 @@ export default function Chat() {
     if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) return toast.error("Choose an image or video.");
     const form = new FormData(); form.append("media", file); form.append("receiverID", selected._id);
     try {
-      const { data } = await api.post("/user/send-media", form, { headers: { "Content-Type": "multipart/form-data" } });
+      const { data } = await api.post("/user/send-media", form);
       setMessages((current) => [...current, data.data]);
       if (socketAPI.connected) socketAPI.emit("send", data.data);
     } catch (error) { toast.error(error.response?.data?.message || "Media couldn't be sent."); }
