@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
-import api from "../config/api";
+import api, { backendUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
 
@@ -111,7 +111,7 @@ export default function Chat() {
           <div className="welcome-card"><div className="welcome-sparkle">✳</div><div className="welcome-title">A good day to say hi.</div><p>This is the beginning of your story with {selected.fullName.split(" ")[0]}.</p><div className="welcome-reaction">♡ &nbsp; make it a lovely one</div></div>
           {messages.map((message, index) => {
             const own = String(message.senderId?._id || message.senderId) === String(user?._id);
-            const mediaUrl = message.mediaUrl ? `${import.meta.env.VITE_BACKEND_URL}${message.mediaUrl}` : "";
+            const mediaUrl = message.mediaUrl ? `${backendUrl}${message.mediaUrl}` : "";
             return <div className={`message-line ${own ? "message-own" : "message-theirs"}`} key={message._id || `${message.createdAt}-${index}`}><div className={`message-bubble ${own ? "bubble-own" : "bubble-theirs"}`}>
               {message.mediaType?.startsWith("image") && <a href={mediaUrl} target="_blank" rel="noreferrer"><img className="message-image" src={mediaUrl} alt={message.fileName || "Shared photo"} /></a>}
               {message.mediaType?.startsWith("video") && <video className="message-video" src={mediaUrl} controls />}

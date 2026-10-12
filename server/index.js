@@ -3,6 +3,8 @@ import express from "express";
 import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -20,11 +22,9 @@ const allowedOrigin = (origin, callback) => {
   if (!origin || origin === configuredClient || localNetworkOrigin) return callback(null, true);
   callback(new Error("This app origin is not allowed by CORS."));
 };
-const io = new Server(server, { cors: { origin: allowedOrigin, credentials: true } });
+const io = new Server(server, process.env.NODE_ENV === "production" ? {} : { cors: { origin: allowedOrigin, credentials: true } });
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const uploadDir = path.join(__dirname, "uploads");
-fs.mkdirSync(uploadDir, { recursive: true });
-app.use(cors({ origin: allowedOrigin, credentials: true }));
+if (process.env.NODE_ENV !== "production") app.use(cors({ origin: allowedOrigin, credentials: true }));
 app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
 app.use("/uploads", express.static(uploadDir));
@@ -41,7 +41,8 @@ const messageSchema = new mongoose.Schema({
 messageSchema.index({ senderId: 1, receiverId: 1, createdAt: 1 });
 const User = mongoose.models.User || mongoose.model("User", userSchema);
 const Message = mongoose.models.Message || mongoose.model("Message", messageSchema);
-const upload = multer({ storage: multer.diskStorage({ destination: uploadDir, filename: (_req, file, cb) => cb(null, `${Date.now()}-${Math.random().toString(36).slice(2)}${path.extname(file.originalname).toLowerCase()}`) }), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
+const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "media" });
 
 const publicUser = (user) => ({ _id: user._id, fullName: user.fullName, email: user.email, avatar: user.avatar });
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
@@ -102,9 +103,23 @@ app.post("/user/send-message", requireAuth, asyncRoute(async (req, res) => {
 }));
 app.post("/user/send-media", requireAuth, upload.single("media"), asyncRoute(async (req, res) => {
   if (!req.file) return fail(res, 400, "Choose an image or video under 50 MB.");
-  if (!mongoose.isValidObjectId(req.body.receiverID) || !await User.exists({ _id: req.body.receiverID })) { fs.unlink(req.file.path, () => {}); return fail(res, 400, "Choose a valid person to share with."); }
-  const saved = await Message.create({ senderId: req.user._id, receiverId: req.body.receiverID, message: req.body.caption?.trim() || "", mediaUrl: `/uploads/${req.file.filename}`, mediaType: req.file.mimetype, fileName: req.file.originalname });
+  if (!mongoose.isValidObjectId(req.body.receiverID) || !await User.exists({ _id: req.body.receiverID })) return fail(res, 400, "Choose a valid person to share with.");
+  const mediaId = new mongoose.Types.ObjectId();
+  const mediaUpload = mediaBucket().openUploadStreamWithId(mediaId, req.file.originalname, { contentType: req.file.mimetype });
+  await pipeline(Readable.from(req.file.buffer), mediaUpload);
+  const saved = await Message.create({ senderId: req.user._id, receiverId: req.body.receiverID, message: req.body.caption?.trim() || "", mediaUrl: `/user/media/${mediaId}`, mediaType: req.file.mimetype, fileName: req.file.originalname });
   res.status(201).json({ success: true, data: saved });
+}));
+app.get("/user/media/:mediaId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.mediaId)) return fail(res, 400, "Invalid media link.");
+  const mediaUrl = `/user/media/${req.params.mediaId}`;
+  const message = await Message.exists({ mediaUrl, $or: [{ senderId: req.user._id }, { receiverId: req.user._id }] });
+  if (!message) return fail(res, 404, "Media not found.");
+  const fileId = new mongoose.Types.ObjectId(req.params.mediaId);
+  const file = await mediaBucket().find({ _id: fileId }).next();
+  if (!file) return fail(res, 404, "Media not found.");
+  res.set({ "Content-Type": file.contentType || "application/octet-stream", "Content-Length": file.length, "Cache-Control": "private, no-store" });
+  mediaBucket().openDownloadStream(fileId).on("error", () => { if (!res.headersSent) res.status(404).end(); }).pipe(res);
 }));
 
 // In production, serve the built React app from this same origin. This keeps
