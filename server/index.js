@@ -51,8 +51,19 @@ const tokenFor = (user) => jwt.sign({ id: user._id }, process.env.JWT_SECRET || 
 const requireAuth = asyncRoute(async (req, res, next) => {
   const token = req.cookies[sessionCookieName];
   if (!token) return fail(res, 401, "Please sign in to continue.");
-  try { const decoded = jwt.verify(token, process.env.JWT_SECRET || "mingo-local-development-secret"); req.user = await User.findById(decoded.id); if (!req.user) return fail(res, 401, "Account not found."); next(); }
-  catch { return fail(res, 401, "Your session has expired. Please sign in again."); }
+  let decoded;
+  try { decoded = jwt.verify(token, process.env.JWT_SECRET || "mingo-local-development-secret"); }
+  catch (error) {
+    console.error("Session token verification failed:", error.name);
+    return fail(res, 401, "Your login session is invalid. Please sign in again.");
+  }
+  try { req.user = await User.findById(decoded.id); }
+  catch (error) {
+    console.error("Session account lookup failed:", error.message);
+    return fail(res, 503, "Could not check your account in the database. Please try again shortly.");
+  }
+  if (!req.user) return fail(res, 401, "Account not found. Please sign in again.");
+  next();
 });
 const issueSession = (res, user) => {
   const cookieOptions = { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/" };

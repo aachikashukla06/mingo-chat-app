@@ -30,7 +30,7 @@ export default function Chat() {
       const people = data.data || [];
       setContacts(people);
       if (people.length) setSelected((current) => current || people[0]);
-    }).catch(() => toast.error("Couldn't load your people. Check that the server is running."))
+    }).catch((error) => toast.error(error.response?.data?.message || "Couldn't reach the server. Check your connection and try again."))
       .finally(() => setLoading(false));
     socketAPI.emit("OmBhramyaNamah", user._id);
     return () => socketAPI.emit("OmNamahShivay", user._id);
