@@ -46,14 +46,19 @@ const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db
 const publicUser = (user) => ({ _id: user._id, fullName: user.fullName, email: user.email, avatar: user.avatar });
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
+const sessionCookieName = "mingo_session";
 const tokenFor = (user) => jwt.sign({ id: user._id }, process.env.JWT_SECRET || "mingo-local-development-secret", { expiresIn: "30d" });
 const requireAuth = asyncRoute(async (req, res, next) => {
-  const token = req.cookies.token || req.headers.authorization?.replace(/^Bearer\s+/i, "");
+  const token = req.cookies[sessionCookieName];
   if (!token) return fail(res, 401, "Please sign in to continue.");
   try { const decoded = jwt.verify(token, process.env.JWT_SECRET || "mingo-local-development-secret"); req.user = await User.findById(decoded.id); if (!req.user) return fail(res, 401, "Account not found."); next(); }
   catch { return fail(res, 401, "Your session has expired. Please sign in again."); }
 });
-const issueSession = (res, user) => { res.cookie("token", tokenFor(user), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 30 * 24 * 60 * 60 * 1000 }); };
+const issueSession = (res, user) => {
+  const cookieOptions = { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/" };
+  res.clearCookie("token", cookieOptions);
+  res.cookie(sessionCookieName, tokenFor(user), { ...cookieOptions, maxAge: 30 * 24 * 60 * 60 * 1000 });
+};
 
 app.get("/api/health", (_req, res) => res.json({ name: "Mingo API", status: "ok" }));
 app.post("/auth/register", asyncRoute(async (req, res) => {
@@ -71,7 +76,12 @@ app.post("/auth/login", asyncRoute(async (req, res) => {
   issueSession(res, user);
   res.json({ success: true, message: "Welcome back!", data: publicUser(user) });
 }));
-app.post("/auth/logout", (_req, res) => { res.clearCookie("token"); res.json({ success: true }); });
+app.post("/auth/logout", (_req, res) => {
+  const cookieOptions = { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/" };
+  res.clearCookie(sessionCookieName, cookieOptions);
+  res.clearCookie("token", cookieOptions);
+  res.json({ success: true });
+});
 app.get("/auth/me", requireAuth, (req, res) => res.json({ data: publicUser(req.user) }));
 
 app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
