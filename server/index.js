@@ -55,7 +55,7 @@ const requireAuth = asyncRoute(async (req, res, next) => {
 });
 const issueSession = (res, user) => { res.cookie("token", tokenFor(user), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 30 * 24 * 60 * 60 * 1000 }); };
 
-app.get("/", (_req, res) => res.json({ name: "Mingo API", status: "ok" }));
+app.get("/api/health", (_req, res) => res.json({ name: "Mingo API", status: "ok" }));
 app.post("/auth/register", asyncRoute(async (req, res) => {
   const { fullName, email, mobileNumber, password } = req.body;
   if (!fullName?.trim() || !email?.trim() || !password) return fail(res, 400, "Name, email, and password are required.");
