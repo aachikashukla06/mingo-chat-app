@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff } from "react-icons/fi";
+import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
 import api, { backendUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
 import useCalls from "../hooks/useCalls";
+import FeatureHub from "../components/FeatureHub";
 
 const initials = (name = "?") => name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase();
 const palette = ["#e9b4a8", "#a9c4b8", "#c5b3d8", "#e7cf9d", "#9eb9d0"];
@@ -22,6 +23,7 @@ export default function Chat() {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [mobileList, setMobileList] = useState(true);
+  const [activeTab, setActiveTab] = useState("chats");
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const remoteVideoRef = useRef(null);
@@ -99,6 +101,7 @@ export default function Chat() {
   return <main className="messenger-shell">
     <aside className={`people-panel ${!mobileList ? "mobile-hidden" : ""}`}>
       <div className="brand-row"><div className="brand-mark">m<span>✦</span></div><div><div className="brand-name">mingo</div><div className="brand-tagline">a little closer, always</div></div><button className="icon-button logout-button" onClick={logout} title="Sign out"><FiLogOut /></button></div>
+      <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Reels"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
       <div className="profile-strip"><div className="avatar avatar-self">{initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><button className="icon-button" title="More"><FiMoreVertical /></button></div>
       <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => document.querySelector(".search-input")?.focus()} title="Find someone"><FiPlus /></button></div>
       <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search people..." value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>
@@ -116,7 +119,7 @@ export default function Chat() {
     </aside>
 
     <section className={`conversation-panel ${mobileList ? "mobile-hidden" : ""}`}>
-      {selected ? <>
+      {activeTab !== "chats" ? <><button className="feature-mobile-back" onClick={() => setMobileList(true)}>‹ <span>Back to Mingo</span></button><FeatureHub tab={activeTab} user={user} contacts={contacts} selected={selected}/></> : selected ? <>
         <header className="conversation-header"><button className="back-button" onClick={() => setMobileList(true)}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span><i className="online-dot" /> here for a good chat</span></div><div className="header-actions"><button className="icon-button" title="Voice call" disabled={!!call} onClick={() => startCall(selected, "audio")}><FiPhone /></button><button className="icon-button" title="Video call" disabled={!!call} onClick={() => startCall(selected, "video")}><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options"><FiMoreVertical /></button></div></header>
         <div className="conversation-scroll" ref={scrollRef}>
           <div className="chat-date"><span /> <small>YOUR LITTLE CORNER OF THE INTERNET</small> <span /></div>

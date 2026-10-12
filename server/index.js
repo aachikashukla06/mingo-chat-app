@@ -38,8 +38,17 @@ const messageSchema = new mongoose.Schema({
   message: { type: String, default: "" }, mediaUrl: String, mediaType: String, fileName: String,
 }, { timestamps: true });
 messageSchema.index({ senderId: 1, receiverId: 1, createdAt: 1 });
+const storySchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  shareWith: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  text: { type: String, required: true, maxlength: 500 },
+  musicUrl: { type: String, default: "" },
+  theme: { type: String, default: "peach" },
+  expiresAt: { type: Date, required: true, expires: 0 },
+}, { timestamps: true });
 const User = mongoose.models.User || mongoose.model("User", userSchema);
 const Message = mongoose.models.Message || mongoose.model("Message", messageSchema);
+const Story = mongoose.models.Story || mongoose.model("Story", storySchema);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
 const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "media" });
 
@@ -137,6 +146,33 @@ app.get("/user/media/:mediaId", requireAuth, asyncRoute(async (req, res) => {
   res.set({ "Content-Type": file.contentType || "application/octet-stream", "Content-Length": file.length, "Cache-Control": "private, no-store" });
   mediaBucket().openDownloadStream(fileId).on("error", () => { if (!res.headersSent) res.status(404).end(); }).pipe(res);
 }));
+app.get("/stories", requireAuth, asyncRoute(async (req, res) => {
+  const stories = await Story.find({ expiresAt: { $gt: new Date() }, $or: [{ userId: req.user._id }, { shareWith: req.user._id }] }).populate("userId", "fullName avatar").sort({ createdAt: -1 }).lean();
+  res.json({ success: true, data: stories });
+}));
+app.post("/stories", requireAuth, asyncRoute(async (req, res) => {
+  const text = req.body.text?.trim();
+  const musicUrl = req.body.musicUrl?.trim() || "";
+  const shareWith = req.body.shareWith;
+  const theme = ["peach", "lavender", "ocean", "sunset"].includes(req.body.theme) ? req.body.theme : "peach";
+  if (!text || text.length > 500) return fail(res, 400, "Write a story under 500 characters.");
+  if (!mongoose.isValidObjectId(shareWith) || String(shareWith) === String(req.user._id) || !await User.exists({ _id: shareWith })) return fail(res, 400, "Choose your partner before sharing a story.");
+  if (musicUrl && !/^https:\/\/(www\.)?(youtube\.com|youtu\.be|open\.spotify\.com)\//i.test(musicUrl)) return fail(res, 400, "Use a YouTube or Spotify link for story music.");
+  const story = await Story.create({ userId: req.user._id, shareWith, text, musicUrl, theme, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) });
+  res.status(201).json({ success: true, data: await story.populate("userId", "fullName avatar") });
+}));
+app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
+  if (!process.env.OPENAI_API_KEY) return fail(res, 503, "Study AI is not connected yet. Add OPENAI_API_KEY in Render environment variables.");
+  const question = req.body.question?.trim();
+  const history = Array.isArray(req.body.history) ? req.body.history.slice(-8) : [];
+  if (!question || question.length > 4000) return fail(res, 400, "Enter a question under 4,000 characters.");
+  const input = [...history.filter((item) => ["user", "assistant"].includes(item.role) && typeof item.content === "string").map(({ role, content }) => ({ role, content: content.slice(0, 4000) })), { role: "user", content: question }];
+  const result = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "You are Mingo Study Buddy. Explain clearly for a student, use simple steps, help create revision notes and quizzes. Do not invent sources. Be supportive and concise.", input, max_output_tokens: 800 }) });
+  const payload = await result.json();
+  if (!result.ok) { console.error("Study assistant request failed", payload.error?.message || result.status); return fail(res, 502, "Study AI could not answer right now. Check the AI key and try again."); }
+  const answer = payload.output?.flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("\n").trim();
+  res.json({ success: true, data: { answer: answer || "I couldn't form an answer just now. Try asking another way." } });
+}));
 
 // In production, serve the built React app from this same origin. This keeps
 // API requests, Socket.IO, and the login cookie on one public address.
@@ -188,6 +224,11 @@ io.on("connection", (socket) => {
   socket.on("call:busy", ({ to } = {}) => {
     if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
     io.to(String(to)).emit("call:busy", { from: socket.data.userId });
+  });
+  socket.on("music:sync", (payload = {}) => {
+    const { to, ...event } = payload;
+    if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
+    io.to(String(to)).emit("music:sync", { ...event, from: socket.data.userId });
   });
   socket.on("disconnect", () => { const id = socket.data.userId; if (!id) return; const count = Math.max(0, (onlineSockets.get(id) || 1) - 1); count ? onlineSockets.set(id, count) : onlineSockets.delete(id); });
 });
