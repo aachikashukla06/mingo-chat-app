@@ -45,7 +45,7 @@ const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db
 
 const publicUser = (user) => ({ _id: user._id, fullName: user.fullName, email: user.email, avatar: user.avatar });
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
-const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
+const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const sessionCookieName = "mingo_session";
 const tokenFor = (user) => jwt.sign({ id: user._id }, process.env.JWT_SECRET || "mingo-local-development-secret", { expiresIn: "30d" });
 const requireAuth = asyncRoute(async (req, res, next) => {
