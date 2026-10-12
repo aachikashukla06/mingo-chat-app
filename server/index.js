@@ -96,15 +96,11 @@ app.post("/auth/logout", (_req, res) => {
 app.get("/auth/me", requireAuth, (req, res) => res.json({ data: publicUser(req.user) }));
 
 app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
-  const users = await User.find({ _id: { $ne: req.user._id } }).select("fullName email avatar").sort({ fullName: 1 }).lean();
-  const messages = await Message.find({ $or: [{ senderId: req.user._id }, { receiverId: req.user._id }] }).sort({ createdAt: -1 }).lean();
-  const byPeer = new Map();
-  for (const message of messages) {
-    const peerId = String(message.senderId) === String(req.user._id) ? String(message.receiverId) : String(message.senderId);
-    if (!byPeer.has(peerId)) byPeer.set(peerId, message);
-  }
-  const ordered = users.map((person) => ({ ...person, lastMessage: byPeer.get(String(person._id)) || null }));
-  ordered.sort((a, b) => new Date(b.lastMessage?.createdAt || 0) - new Date(a.lastMessage?.createdAt || 0) || a.fullName.localeCompare(b.fullName));
+  const allUsers = await User.find().select("fullName email avatar").lean();
+  const ordered = allUsers
+    .filter((person) => String(person._id) !== String(req.user._id))
+    .map((person) => ({ ...person, lastMessage: null }))
+    .sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
   res.json({ success: true, data: ordered });
 }));
 app.get("/user/get-messages/:friendId", requireAuth, asyncRoute(async (req, res) => {
