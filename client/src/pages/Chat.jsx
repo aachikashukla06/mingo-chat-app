@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut } from "react-icons/fi";
+import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
 import api, { backendUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
+import useCalls from "../hooks/useCalls";
 
 const initials = (name = "?") => name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase();
 const palette = ["#e9b4a8", "#a9c4b8", "#c5b3d8", "#e7cf9d", "#9eb9d0"];
@@ -23,6 +24,10 @@ export default function Chat() {
   const [mobileList, setMobileList] = useState(true);
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
+  const remoteVideoRef = useRef(null);
+  const localVideoRef = useRef(null);
+  const remoteAudioRef = useRef(null);
+  const { call, incomingCall, localStream, remoteStream, muted, cameraOff, startCall, acceptCall, declineCall, endCall, toggleMute, toggleCamera } = useCalls(contacts);
 
   useEffect(() => {
     if (!user) { navigate("/login"); return undefined; }
@@ -32,8 +37,10 @@ export default function Chat() {
       if (people.length) setSelected((current) => current || people[0]);
     }).catch((error) => toast.error(error.response?.data?.message || "Couldn't reach the server. Check your connection and try again."))
       .finally(() => setLoading(false));
-    socketAPI.emit("OmBhramyaNamah", user._id);
-    return () => socketAPI.emit("OmNamahShivay", user._id);
+    const joinRoom = () => socketAPI.emit("OmBhramyaNamah", user._id);
+    socketAPI.on("connect", joinRoom);
+    if (socketAPI.connected) joinRoom();
+    return () => { socketAPI.off("connect", joinRoom); socketAPI.emit("OmNamahShivay", user._id); };
   }, [user, navigate]);
 
   useEffect(() => {
@@ -53,6 +60,11 @@ export default function Chat() {
   }, [selected, user?._id]);
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); }, [messages]);
+  useEffect(() => {
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = remoteStream;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = remoteStream;
+    if (localVideoRef.current) localVideoRef.current.srcObject = localStream;
+  }, [remoteStream, localStream, call?.type]);
   const visibleContacts = useMemo(() => contacts.filter((person) => person.fullName?.toLowerCase().includes(query.toLowerCase()) || person.email?.toLowerCase().includes(query.toLowerCase())), [contacts, query]);
 
   const sendMessage = async (event) => {
@@ -105,7 +117,7 @@ export default function Chat() {
 
     <section className={`conversation-panel ${mobileList ? "mobile-hidden" : ""}`}>
       {selected ? <>
-        <header className="conversation-header"><button className="back-button" onClick={() => setMobileList(true)}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span><i className="online-dot" /> here for a good chat</span></div><div className="header-actions"><button className="icon-button" title="Voice call"><FiPhone /></button><button className="icon-button" title="Video call"><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options"><FiMoreVertical /></button></div></header>
+        <header className="conversation-header"><button className="back-button" onClick={() => setMobileList(true)}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span><i className="online-dot" /> here for a good chat</span></div><div className="header-actions"><button className="icon-button" title="Voice call" disabled={!!call} onClick={() => startCall(selected, "audio")}><FiPhone /></button><button className="icon-button" title="Video call" disabled={!!call} onClick={() => startCall(selected, "video")}><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options"><FiMoreVertical /></button></div></header>
         <div className="conversation-scroll" ref={scrollRef}>
           <div className="chat-date"><span /> <small>YOUR LITTLE CORNER OF THE INTERNET</small> <span /></div>
           <div className="welcome-card"><div className="welcome-sparkle">✳</div><div className="welcome-title">A good day to say hi.</div><p>This is the beginning of your story with {selected.fullName.split(" ")[0]}.</p><div className="welcome-reaction">♡ &nbsp; make it a lovely one</div></div>
@@ -123,6 +135,12 @@ export default function Chat() {
         <div className="composer-wrap"><div className="composer-hint"><span>♡</span> Tell them something nice today.</div><form className="composer" onSubmit={sendMessage}><button className="composer-tool" type="button" onClick={() => fileRef.current?.click()} title="Share photo or video"><FiPaperclip /></button><input ref={fileRef} type="file" accept="image/*,video/*" hidden onChange={sendMedia} /><input className="message-input" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={`Message ${selected.fullName.split(" ")[0]}...`} /><button className="composer-tool emoji-button" type="button" title="A little joy" onClick={() => setDraft((text) => `${text}♡`)}><FiSmile /></button><button className="send-button" disabled={!draft.trim() || sending} type="submit"><FiSend /><span>Send</span></button></form><div className="composer-footnote">Press <kbd>Enter</kbd> to send <span>·</span> Messages are just between you two</div></div>
       </> : <div className="empty-conversation"><div className="empty-heart">♡</div><h2>Your people, your place.</h2><p>Pick a conversation on the left and let the good chats begin.</p><div className="empty-badge"><FiMessageCircle /> a little closer, always</div></div>}
     </section>
+    {incomingCall && <div className="call-backdrop"><section className="call-dialog" role="dialog" aria-modal="true" aria-label="Incoming call"><div className="call-dialog-mark">{incomingCall.callType === "video" ? <FiVideo /> : <FiPhone />}</div><span className="call-kicker">INCOMING {incomingCall.callType === "video" ? "VIDEO" : "VOICE"} CALL</span><h2>{incomingCall.peerName}</h2><p>is calling you</p><div className="call-dialog-actions"><button className="call-end-button" onClick={declineCall} aria-label="Decline call"><FiPhoneOff /></button><button className="call-answer-button" onClick={acceptCall} aria-label="Answer call"><FiPhone /></button></div><small>Make sure your microphone or camera permission is allowed.</small></section></div>}
+    {call && <div className="call-backdrop"><section className={`call-window ${call.type === "video" ? "call-window-video" : ""}`} aria-label={`${call.type} call`}>
+      {call.type === "video" ? <div className="call-video-stage"><video ref={remoteVideoRef} className="call-remote-video" autoPlay playsInline /><video ref={localVideoRef} className="call-local-video" autoPlay playsInline muted />{!remoteStream && <div className="call-video-waiting"><div className="call-dialog-mark"><FiVideo /></div><strong>{call.peerName}</strong><span>{call.status === "calling" ? "Calling…" : "Connecting video…"}</span></div>}</div> : <div className="call-audio-stage"><div className="call-dialog-mark"><FiPhone /></div><h2>{call.peerName}</h2><p>{call.status === "calling" ? "Calling…" : call.status === "connected" ? "Voice call connected" : "Connecting…"}</p><audio ref={remoteAudioRef} autoPlay /></div>}
+      <div className="call-controls"><button className={`call-control-button ${muted ? "call-control-muted" : ""}`} onClick={toggleMute} aria-label={muted ? "Unmute microphone" : "Mute microphone"}>{muted ? <FiMicOff /> : <FiMic />}</button>{call.type === "video" && <button className={`call-control-button ${cameraOff ? "call-control-muted" : ""}`} onClick={toggleCamera} aria-label={cameraOff ? "Turn camera on" : "Turn camera off"}>{cameraOff ? <FiVideoOff /> : <FiVideo />}</button>}<button className="call-end-button" onClick={endCall} aria-label="End call"><FiPhoneOff /></button></div>
+      <div className="call-status-line">{call.status === "calling" ? `Calling ${call.peerName}…` : call.status === "connected" ? `Connected with ${call.peerName}` : `Connecting to ${call.peerName}…`}</div>
+    </section></div>}
     <div className="mobile-backdrop" onClick={() => setMobileList(false)} />
   </main>;
 }

@@ -163,6 +163,32 @@ io.on("connection", (socket) => {
       io.to(String(message.receiverId)).emit("receive", message);
     } catch (error) { console.error("Socket delivery failed", error.message); }
   });
+  socket.on("call:offer", ({ to, offer, callType } = {}) => {
+    if (!socket.data.userId || !mongoose.isValidObjectId(to) || !offer?.sdp) return;
+    const room = io.sockets.adapter.rooms.get(String(to));
+    if (!room?.size) return socket.emit("call:unavailable");
+    io.to(String(to)).emit("call:incoming", { from: socket.data.userId, offer, callType: callType === "video" ? "video" : "audio" });
+  });
+  socket.on("call:answer", ({ to, answer } = {}) => {
+    if (!socket.data.userId || !mongoose.isValidObjectId(to) || !answer?.sdp) return;
+    io.to(String(to)).emit("call:answer", { from: socket.data.userId, answer });
+  });
+  socket.on("call:ice", ({ to, candidate } = {}) => {
+    if (!socket.data.userId || !mongoose.isValidObjectId(to) || !candidate) return;
+    io.to(String(to)).emit("call:ice", { from: socket.data.userId, candidate });
+  });
+  socket.on("call:reject", ({ to } = {}) => {
+    if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
+    io.to(String(to)).emit("call:rejected", { from: socket.data.userId });
+  });
+  socket.on("call:end", ({ to } = {}) => {
+    if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
+    io.to(String(to)).emit("call:ended", { from: socket.data.userId });
+  });
+  socket.on("call:busy", ({ to } = {}) => {
+    if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
+    io.to(String(to)).emit("call:busy", { from: socket.data.userId });
+  });
   socket.on("disconnect", () => { const id = socket.data.userId; if (!id) return; const count = Math.max(0, (onlineSockets.get(id) || 1) - 1); count ? onlineSockets.set(id, count) : onlineSockets.delete(id); });
 });
 app.use((error, _req, res, _next) => { console.error(error); if (error instanceof multer.MulterError) return fail(res, 400, error.code === "LIMIT_FILE_SIZE" ? "Files must be smaller than 50 MB." : "The upload could not be processed."); res.status(500).json({ success: false, message: "Something went wrong. Please try again." }); });
