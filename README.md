@@ -15,4 +15,11 @@ The server serves uploaded media from `server/uploads`; files up to 50 MB are ac
 
 ## Production notes
 
-Set `CLIENT_URL`, `MONGO_URL`, `JWT_SECRET`, and `NODE_ENV=production` on the server. Build the client with `npm run build` in `client`. For public deployment, use HTTPS and a durable media storage service for uploads.
+The repository includes a Render Blueprint (`render.yaml`) that builds the client and server together and serves both from one public URL. Messages and shared media are stored in MongoDB (GridFS), so the app does not depend on local upload files.
+
+1. Create a MongoDB Atlas cluster, a database user, and an IP access entry. Copy the Node.js connection string and add `/mingo` as the database name.
+2. In Render, create a **Blueprint** from this private GitHub repository. Render reads `render.yaml`; provide the Atlas connection string when asked for `MONGO_URL`. The Blueprint generates `JWT_SECRET` and sets production mode.
+3. After Render creates the service, copy its outbound IP ranges from **Connect → Outbound** into the Atlas project's **Network Access** list. Atlas only accepts connections from addresses on that list.
+4. When deployment is live, open the Render URL and register both people. Share that URL with your partner.
+
+For local development, keep `client/.env` pointed to `http://localhost:4500` and set `MONGO_URL` in `server/.env`. Never put database credentials or JWT secrets in GitHub.
