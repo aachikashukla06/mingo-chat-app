@@ -51,6 +51,21 @@ const Message = mongoose.models.Message || mongoose.model("Message", messageSche
 const Story = mongoose.models.Story || mongoose.model("Story", storySchema);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
 const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "media" });
+const onlineSockets = new Map();
+
+const leavePresence = (socket, userId = socket.data.userId) => {
+  if (!socket.data.joined || !userId) return;
+  socket.data.joined = false;
+  socket.leave(String(userId));
+  const count = Math.max(0, (onlineSockets.get(String(userId)) || 1) - 1);
+  if (count) onlineSockets.set(String(userId), count);
+  else {
+    onlineSockets.delete(String(userId));
+    const lastSeen = new Date();
+    User.findByIdAndUpdate(userId, { lastSeen }).catch((error) => console.error("Could not save last seen", error.message));
+    io.emit("presence:update", { userId: String(userId), online: false, lastSeen });
+  }
+};
 
 const publicUser = (user) => ({ _id: user._id, fullName: user.fullName, email: user.email, avatar: user.avatar });
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
@@ -105,10 +120,10 @@ app.post("/auth/logout", (_req, res) => {
 app.get("/auth/me", requireAuth, (req, res) => res.json({ data: publicUser(req.user) }));
 
 app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
-  const allUsers = await User.find().select("fullName email avatar").lean();
+  const allUsers = await User.find().select("fullName email avatar lastSeen").lean();
   const ordered = allUsers
     .filter((person) => String(person._id) !== String(req.user._id))
-    .map((person) => ({ ...person, lastMessage: null }))
+    .map((person) => ({ ...person, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: null }))
     .sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
   res.json({ success: true, data: ordered });
 }));
@@ -167,12 +182,25 @@ app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
   const history = Array.isArray(req.body.history) ? req.body.history.slice(-8) : [];
   if (!question || question.length > 4000) return fail(res, 400, "Enter a question under 4,000 characters.");
   const input = [...history.filter((item) => ["user", "assistant"].includes(item.role) && typeof item.content === "string").map(({ role, content }) => ({ role, content: content.slice(0, 4000) })), { role: "user", content: question }];
-  const result = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "You are Mingo Study Buddy. Explain clearly for a student, use simple steps, help create revision notes and quizzes. Do not invent sources. Be supportive and concise.", input, max_output_tokens: 800 }) });
-  const payload = await result.json();
-  if (!result.ok) { console.error("Study assistant request failed", payload.error?.message || result.status); return fail(res, 502, "Study AI could not answer right now. Check the AI key and try again."); }
+  let result;
+  try {
+    result = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "You are Mingo Study Buddy. Explain clearly for a student, use simple steps, help create revision notes and quizzes. Do not invent sources. Be supportive and concise.", input, max_output_tokens: 800 }) });
+  } catch (error) {
+    console.error("Study assistant network request failed", error.message);
+    return fail(res, 502, "Could not connect to the AI service. Try again in a moment.");
+  }
+  const payload = await result.json().catch(() => ({}));
+  if (!result.ok) {
+    console.error("Study assistant request failed", payload.error?.message || result.status);
+    if (result.status === 401) return fail(res, 503, "The Study AI key is invalid. Update OPENAI_API_KEY in Render → Environment.");
+    if (result.status === 429) return fail(res, 503, "The AI account has reached its limit. Check API billing and usage, then try again.");
+    if (result.status === 400 && /model/i.test(payload.error?.message || "")) return fail(res, 503, "The configured AI model is unavailable. Check OPENAI_MODEL in Render → Environment.");
+    return fail(res, 502, "Study AI could not answer right now. Check the AI setup and try again.");
+  }
   const answer = payload.output?.flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("\n").trim();
   res.json({ success: true, data: { answer: answer || "I couldn't form an answer just now. Try asking another way." } });
 }));
+app.get("/study/status", requireAuth, (_req, res) => res.json({ success: true, data: { enabled: Boolean(process.env.OPENAI_API_KEY) } }));
 
 // In production, serve the built React app from this same origin. This keeps
 // API requests, Socket.IO, and the login cookie on one public address.
@@ -187,10 +215,20 @@ if (process.env.NODE_ENV === "production") {
   });
 }
 
-const onlineSockets = new Map();
 io.on("connection", (socket) => {
-  socket.on("OmBhramyaNamah", (userId) => { if (!mongoose.isValidObjectId(userId)) return; socket.data.userId = String(userId); socket.join(String(userId)); onlineSockets.set(String(userId), (onlineSockets.get(String(userId)) || 0) + 1); });
-  socket.on("OmNamahShivay", (userId) => { const id = String(userId); const count = Math.max(0, (onlineSockets.get(id) || 1) - 1); count ? onlineSockets.set(id, count) : onlineSockets.delete(id); socket.leave(id); });
+  socket.on("OmBhramyaNamah", (userId) => {
+    if (!mongoose.isValidObjectId(userId)) return;
+    if (socket.data.joined && socket.data.userId === String(userId)) return;
+    leavePresence(socket);
+    const id = String(userId);
+    socket.data.userId = id;
+    socket.data.joined = true;
+    socket.join(id);
+    const count = onlineSockets.get(id) || 0;
+    onlineSockets.set(id, count + 1);
+    if (count === 0) io.emit("presence:update", { userId: id, online: true, lastSeen: null });
+  });
+  socket.on("OmNamahShivay", (userId) => { if (String(userId) === socket.data.userId) leavePresence(socket, userId); });
   socket.on("send", async (payload) => {
     try {
       if (!socket.data.userId || !payload?._id) return;
@@ -230,7 +268,7 @@ io.on("connection", (socket) => {
     if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
     io.to(String(to)).emit("music:sync", { ...event, from: socket.data.userId });
   });
-  socket.on("disconnect", () => { const id = socket.data.userId; if (!id) return; const count = Math.max(0, (onlineSockets.get(id) || 1) - 1); count ? onlineSockets.set(id, count) : onlineSockets.delete(id); });
+  socket.on("disconnect", () => leavePresence(socket));
 });
 app.use((error, _req, res, _next) => { console.error(error); if (error instanceof multer.MulterError) return fail(res, 400, error.code === "LIMIT_FILE_SIZE" ? "Files must be smaller than 50 MB." : "The upload could not be processed."); res.status(500).json({ success: false, message: "Something went wrong. Please try again." }); });
 

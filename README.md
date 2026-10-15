@@ -19,6 +19,8 @@ The server serves uploaded media from `server/uploads`; files up to 50 MB are ac
 - **Study Buddy & Notes:** the AI endpoint uses the OpenAI Responses API. Set `OPENAI_API_KEY` in the server environment (Render: service → Environment) to enable answers. The key stays on the server; never put it in the client. `OPENAI_MODEL` is optional and defaults to `gpt-4.1-mini`. API usage may incur charges. Notes are saved in the current browser's local storage.
 - **Stories:** text stories with optional YouTube/Spotify links, shared only with the selected chat contact, saved in MongoDB, and shown for 24 hours.
 - **Listen together:** share a YouTube link and sync play/pause with the selected chat contact while both people have Mingo open. Spotify links can open on Spotify, but synchronized playback needs Spotify account authorization and is not enabled.
+- **Presence:** chat contacts show online state or when they were last seen; the server saves the last-seen time when their final connected tab leaves.
+- **Back navigation:** signing in or registering replaces the auth page in browser history. Opening a conversation adds one in-app history step so Back returns to the conversation list first.
 
 The server-side AI route follows the [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses).
 

@@ -1,9 +1,13 @@
 import { useState } from "react";
 import toast from "react-hot-toast";
 import api from "../config/api";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 
 const Register = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { setUser, setIsLogin } = useAuth();
   const [formData, setFormData] = useState({
     fullName: "",
     email: "",
@@ -74,6 +78,10 @@ const Register = () => {
       const res = await api.post("/auth/register", formData);
       toast.success(res.data.message);
       handleClearForm();
+      sessionStorage.setItem("AppUser", JSON.stringify(res.data.data));
+      setUser(res.data.data);
+      setIsLogin(true);
+      navigate("/chat", { replace: true, state: location.state?.featureTab ? { featureTab: location.state.featureTab } : null });
     } catch (error) {
       console.log(error);
       toast.error(error?.response?.data?.message || "Registration failed");
@@ -193,7 +201,7 @@ const Register = () => {
 
             <p className="text-center text-sm text-base-content/60 mt-4">
               Already have an account?{" "}
-              <Link to="/login" className="text-primary font-semibold">
+              <Link to="/login" state={location.state} className="text-primary font-semibold">
                 Login here
               </Link>
             </p>

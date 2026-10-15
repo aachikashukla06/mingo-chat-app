@@ -1,11 +1,12 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import toast from "react-hot-toast";
 import api from "../config/api";
-import { useNavigate, Link } from "react-router-dom";
+import { useLocation, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
 const Login = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { setUser, setIsLogin } = useAuth();
 
   const [formData, setFormData] = useState({ email: "", password: "" });
@@ -30,7 +31,7 @@ const Login = () => {
       setUser(res.data.data);
       setIsLogin(true);
       handleClearForm();
-      navigate("/chat");
+      navigate("/chat", { replace: true, state: location.state?.featureTab ? { featureTab: location.state.featureTab } : null });
     } catch (error) {
       console.log(error);
       toast.error(error?.response?.data?.message || "Login failed");
@@ -94,7 +95,7 @@ const Login = () => {
 
             <p className="text-center text-sm text-base-content/60 mt-4">
               No account?{" "}
-              <Link to="/register" className="text-primary font-semibold">
+              <Link to="/register" state={location.state} className="text-primary font-semibold">
                 Register here
               </Link>
             </p>
