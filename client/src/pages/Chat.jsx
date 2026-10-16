@@ -65,7 +65,10 @@ export default function Chat() {
   useEffect(() => {
     if (!user) { navigate("/login", { replace: true }); return undefined; }
     api.get("/memory/settings").then(({ data }) => setMemoryEnabled(Boolean(data.data?.enabled))).catch(() => {});
-    api.get("/memory/items").then(({ data }) => setSavedMemories(new Set((data.data || []).filter((item) => item.sourceType === "message").map((item) => String(item.sourceId)))).catch(() => {});
+    api.get("/memory/items").then(({ data }) => {
+      const savedIds = (data.data || []).filter((item) => item.sourceType === "message").map((item) => String(item.sourceId));
+      setSavedMemories(new Set(savedIds));
+    }).catch(() => {});
     api.get("/user/allusers").then(({ data }) => {
       const people = data.data || [];
       setContacts(people);
