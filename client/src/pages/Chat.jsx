@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic } from "react-icons/fi";
+import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic, FiBookmark, FiCopy, FiX } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
 import api, { backendUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
@@ -34,6 +34,9 @@ export default function Chat() {
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [memoryEnabled, setMemoryEnabled] = useState(false);
+  const [savedMemories, setSavedMemories] = useState(new Set());
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [mobileList, setMobileList] = useState(!location.state?.conversation && !location.state?.featureTab);
   const [activeTab, setActiveTab] = useState(location.state?.featureTab || "chats");
   const scrollRef = useRef(null);
@@ -53,7 +56,16 @@ export default function Chat() {
   }, []);
 
   useEffect(() => {
+    if (!inviteOpen) return undefined;
+    const closeOnEscape = (event) => { if (event.key === "Escape") setInviteOpen(false); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [inviteOpen]);
+
+  useEffect(() => {
     if (!user) { navigate("/login", { replace: true }); return undefined; }
+    api.get("/memory/settings").then(({ data }) => setMemoryEnabled(Boolean(data.data?.enabled))).catch(() => {});
+    api.get("/memory/items").then(({ data }) => setSavedMemories(new Set((data.data || []).filter((item) => item.sourceType === "message").map((item) => String(item.sourceId)))).catch(() => {});
     api.get("/user/allusers").then(({ data }) => {
       const people = data.data || [];
       setContacts(people);
@@ -122,6 +134,13 @@ export default function Chat() {
       if (socketAPI.connected) socketAPI.emit("send", data.data);
     } catch (error) { toast.error(error.response?.data?.message || "Media couldn't be sent."); }
   };
+  const rememberMessage = async (message) => {
+    try {
+      await api.post("/memory/items", { sourceId: message._id, text: message.message, title: `Chat with ${selected?.fullName || "your person"}` });
+      setSavedMemories((current) => new Set(current).add(String(message._id)));
+      toast.success("Saved to your private Mingo Memory.");
+    } catch (error) { toast.error(error.response?.data?.message || "Couldn't save that memory."); }
+  };
 
   const logout = () => { sessionStorage.removeItem("AppUser"); setUser(null); setIsLogin(false); navigate("/login", { replace: true }); };
   const openContact = (person) => {
@@ -140,7 +159,7 @@ export default function Chat() {
       <div className="brand-row"><div className="brand-mark">m<span>✦</span></div><div><div className="brand-name">mingo</div><div className="brand-tagline">a little closer, always</div></div><button className="icon-button logout-button" onClick={logout} title="Sign out"><FiLogOut /></button></div>
       <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Reels"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
       <div className="profile-strip"><div className="avatar avatar-self">{initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><button className="icon-button" title="More"><FiMoreVertical /></button></div>
-      <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => document.querySelector(".search-input")?.focus()} title="Find someone"><FiPlus /></button></div>
+      <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => setInviteOpen(true)} title="Invite your person"><FiPlus /></button></div>
       <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search people..." value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>
       <div className="chat-list">{loading ? <div className="list-empty">Finding your people…</div> : visibleContacts.length ? visibleContacts.map((person, index) => {
         const active = String(selected?._id) === String(person._id);
@@ -169,6 +188,7 @@ export default function Chat() {
               {message.mediaType?.startsWith("image") && <a href={mediaUrl} target="_blank" rel="noreferrer"><img className="message-image" src={mediaUrl} alt={message.fileName || "Shared photo"} /></a>}
               {message.mediaType?.startsWith("video") && <video className="message-video" src={mediaUrl} controls />}
               {message.message && <div>{message.message}</div>}
+              {own && message.message && memoryEnabled && <button type="button" className={`remember-message ${savedMemories.has(String(message._id)) ? "remembered" : ""}`} onClick={() => !savedMemories.has(String(message._id)) && rememberMessage(message)} title={savedMemories.has(String(message._id)) ? "Saved to your private memory" : "Save this message to your private Mingo Memory"}><FiBookmark/>{savedMemories.has(String(message._id)) ? "Saved" : "Remember"}</button>}
               <time>{stamp(message.createdAt || message.updatedAt)} {own && <span className="read-ticks">✓✓</span>}</time>
             </div></div>;
           })}
@@ -182,6 +202,7 @@ export default function Chat() {
       <div className="call-controls"><button className={`call-control-button ${muted ? "call-control-muted" : ""}`} onClick={toggleMute} aria-label={muted ? "Unmute microphone" : "Mute microphone"}>{muted ? <FiMicOff /> : <FiMic />}</button>{call.type === "video" && <button className={`call-control-button ${cameraOff ? "call-control-muted" : ""}`} onClick={toggleCamera} aria-label={cameraOff ? "Turn camera on" : "Turn camera off"}>{cameraOff ? <FiVideoOff /> : <FiVideo />}</button>}<button className="call-end-button" onClick={endCall} aria-label="End call"><FiPhoneOff /></button></div>
       <div className="call-status-line">{call.status === "calling" ? `Calling ${call.peerName}…` : call.status === "connected" ? `Connected with ${call.peerName}` : `Connecting to ${call.peerName}…`}</div>
     </section></div>}
+    {inviteOpen && <div className="invite-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setInviteOpen(false); }}><section className="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-title"><button className="invite-close" onClick={() => setInviteOpen(false)} aria-label="Close invite"><FiX/></button><span className="invite-modal-icon">♡</span><span className="eyebrow">MAKE IT A LITTLE CLOSER</span><h2 id="invite-title">Invite your person</h2><p>Share your Mingo link. They can create an account, then you’ll both see each other in your circle.</p><div className="invite-link-preview"><span>{window.location.origin}/register</span><button onClick={async () => { try { await navigator.clipboard.writeText(`${window.location.origin}/register`); toast.success("Invite link copied!"); } catch { toast.error("Copy didn’t work. You can copy the link from your address bar."); } }}><FiCopy/> Copy link</button></div><div className="invite-modal-foot"><i/> Your chats stay between your accounts</div></section></div>}
     <div className="mobile-backdrop" onClick={() => setMobileList(false)} />
   </main>;
 }

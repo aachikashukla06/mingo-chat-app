@@ -31,6 +31,7 @@ app.use(cookieParser());
 const userSchema = new mongoose.Schema({
   fullName: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   mobileNumber: String, password: { type: String, required: true }, avatar: String, lastSeen: Date,
+  memoryEnabled: { type: Boolean, default: false },
 }, { timestamps: true });
 const messageSchema = new mongoose.Schema({
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
@@ -46,9 +47,25 @@ const storySchema = new mongoose.Schema({
   theme: { type: String, default: "peach" },
   expiresAt: { type: Date, required: true, expires: 0 },
 }, { timestamps: true });
+const studyNoteSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  title: { type: String, required: true, trim: true, maxlength: 120 },
+  text: { type: String, required: true, trim: true, maxlength: 5000 },
+}, { timestamps: true });
+const memorySchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  sourceType: { type: String, enum: ["note", "message", "memory"], required: true },
+  sourceId: { type: String, required: true },
+  title: { type: String, default: "" },
+  text: { type: String, required: true, maxlength: 5000 },
+  embedding: { type: [Number], default: undefined },
+}, { timestamps: true });
+memorySchema.index({ userId: 1, sourceType: 1, sourceId: 1 }, { unique: true });
 const User = mongoose.models.User || mongoose.model("User", userSchema);
 const Message = mongoose.models.Message || mongoose.model("Message", messageSchema);
 const Story = mongoose.models.Story || mongoose.model("Story", storySchema);
+const StudyNote = mongoose.models.StudyNote || mongoose.model("StudyNote", studyNoteSchema);
+const MemoryItem = mongoose.models.MemoryItem || mongoose.model("MemoryItem", memorySchema);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
 const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "media" });
 const onlineSockets = new Map();
@@ -175,6 +192,121 @@ app.post("/stories", requireAuth, asyncRoute(async (req, res) => {
   if (musicUrl && !/^https:\/\/(www\.)?(youtube\.com|youtu\.be|open\.spotify\.com)\//i.test(musicUrl)) return fail(res, 400, "Use a YouTube or Spotify link for story music.");
   const story = await Story.create({ userId: req.user._id, shareWith, text, musicUrl, theme, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) });
   res.status(201).json({ success: true, data: await story.populate("userId", "fullName avatar") });
+}));
+const memoryEmbedding = async (text) => {
+  if (!process.env.OPENAI_API_KEY) return null;
+  const response = await fetch("https://api.openai.com/v1/embeddings", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.MEMORY_EMBEDDING_MODEL || "text-embedding-3-small", input: text.slice(0, 5000) }) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error?.message || "Could not create a memory embedding.");
+  return payload.data?.[0]?.embedding || null;
+};
+const memoryEmbeddings = async (texts) => {
+  if (!process.env.OPENAI_API_KEY || !texts.length) return [];
+  const response = await fetch("https://api.openai.com/v1/embeddings", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.MEMORY_EMBEDDING_MODEL || "text-embedding-3-small", input: texts.map((text) => text.slice(0, 5000)) }) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error?.message || "Could not create memory embeddings.");
+  return (payload.data || []).sort((a, b) => a.index - b.index).map((item) => item.embedding);
+};
+const tokens = (value) => (value.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []);
+const overlapScore = (question, text) => {
+  const query = new Set(tokens(question)); const words = tokens(text);
+  if (!query.size || !words.length) return 0;
+  const frequencies = new Map(); for (const word of words) frequencies.set(word, (frequencies.get(word) || 0) + 1);
+  return [...query].reduce((score, word) => score + Math.min(frequencies.get(word) || 0, 3) / Math.sqrt(words.length), 0);
+};
+const cosineSimilarity = (a, b) => { let dot = 0, aNorm = 0, bNorm = 0; for (let i = 0; i < Math.min(a.length, b.length); i++) { dot += a[i] * b[i]; aNorm += a[i] * a[i]; bNorm += b[i] * b[i]; } return aNorm && bNorm ? dot / Math.sqrt(aNorm * bNorm) : 0; };
+const memorySources = async (userId) => {
+  const [notes, saved] = await Promise.all([StudyNote.find({ userId }).lean(), MemoryItem.find({ userId }).lean()]);
+  const indexedNotes = new Map(saved.filter((item) => item.sourceType === "note").map((item) => [item.sourceId, item]));
+  return [...notes.map((note) => { const indexed = indexedNotes.get(String(note._id)); return { sourceId: String(note._id), sourceType: "note", title: note.title, text: note.text, embedding: indexed?.embedding, createdAt: note.createdAt }; }), ...saved.filter((item) => item.sourceType !== "note").map((item) => ({ sourceId: item.sourceId, sourceType: item.sourceType, title: item.title || "Saved chat memory", text: item.text, embedding: item.embedding, createdAt: item.createdAt }))];
+};
+app.get("/memory/settings", requireAuth, (req, res) => res.json({ success: true, data: { enabled: Boolean(req.user.memoryEnabled), aiAvailable: Boolean(process.env.OPENAI_API_KEY) } }));
+app.patch("/memory/settings", requireAuth, asyncRoute(async (req, res) => {
+  if (typeof req.body.enabled !== "boolean") return fail(res, 400, "Choose whether Mingo Memory is on or off.");
+  req.user.memoryEnabled = req.body.enabled; await req.user.save();
+  if (req.user.memoryEnabled && process.env.OPENAI_API_KEY) {
+    try {
+      const notes = await StudyNote.find({ userId: req.user._id }).lean();
+      for (let start = 0; start < notes.length; start += 64) {
+        const batch = notes.slice(start, start + 64); const embeddings = await memoryEmbeddings(batch.map((note) => `${note.title}\n${note.text}`));
+        await Promise.all(batch.map((note, index) => MemoryItem.updateOne({ userId: req.user._id, sourceType: "note", sourceId: String(note._id) }, { $set: { title: note.title, text: note.text, embedding: embeddings[index] } }, { upsert: true })));
+      }
+    } catch (error) { console.error("Existing note embedding failed", error.message); }
+  }
+  res.json({ success: true, data: { enabled: req.user.memoryEnabled, aiAvailable: Boolean(process.env.OPENAI_API_KEY) } });
+}));
+app.get("/memory/notes", requireAuth, asyncRoute(async (req, res) => {
+  const notes = await StudyNote.find({ userId: req.user._id }).sort({ updatedAt: -1 }).lean();
+  res.json({ success: true, data: notes });
+}));
+app.post("/memory/notes", requireAuth, asyncRoute(async (req, res) => {
+  const title = req.body.title?.trim(); const text = req.body.text?.trim();
+  if (!title || title.length > 120 || !text || text.length > 5000) return fail(res, 400, "Add a title and note under 5,000 characters.");
+  const note = await StudyNote.create({ userId: req.user._id, title, text });
+  if (req.user.memoryEnabled) {
+    try { await MemoryItem.updateOne({ userId: req.user._id, sourceType: "note", sourceId: String(note._id) }, { $set: { title, text, embedding: await memoryEmbedding(`${title}\n${text}`) } }, { upsert: true }); }
+    catch (error) { console.error("Note embedding failed", error.message); }
+  }
+  res.status(201).json({ success: true, data: note });
+}));
+app.delete("/memory/notes/:noteId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.noteId)) return fail(res, 400, "Invalid note.");
+  await StudyNote.deleteOne({ _id: req.params.noteId, userId: req.user._id });
+  await MemoryItem.deleteOne({ userId: req.user._id, sourceType: "note", sourceId: req.params.noteId });
+  res.json({ success: true });
+}));
+app.post("/memory/items", requireAuth, asyncRoute(async (req, res) => {
+  if (!req.user.memoryEnabled) return fail(res, 403, "Turn on Mingo Memory before saving a memory.");
+  const { sourceId, title = "" } = req.body;
+  if (!mongoose.isValidObjectId(sourceId)) return fail(res, 400, "This message cannot be saved as a memory.");
+  const message = await Message.findOne({ _id: sourceId, senderId: req.user._id, message: { $ne: "" } }).lean();
+  if (!message) return fail(res, 404, "Only your own text messages can be saved to your private memory.");
+  let embedding = null; try { embedding = await memoryEmbedding(message.message); } catch (error) { console.error("Memory embedding failed", error.message); }
+  const item = await MemoryItem.findOneAndUpdate({ userId: req.user._id, sourceType: "message", sourceId: String(message._id) }, { $set: { title: typeof title === "string" ? title.slice(0, 120) : "", text: message.message, embedding } }, { upsert: true, new: true });
+  res.status(201).json({ success: true, data: { _id: item._id, sourceType: item.sourceType, sourceId: item.sourceId, title: item.title, text: item.text, createdAt: item.createdAt } });
+}));
+app.get("/memory/items", requireAuth, asyncRoute(async (req, res) => {
+  const items = await MemoryItem.find({ userId: req.user._id }).sort({ updatedAt: -1 }).select("sourceType sourceId title text createdAt updatedAt").lean();
+  res.json({ success: true, data: items });
+}));
+app.delete("/memory/items/:itemId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.itemId)) return fail(res, 400, "Invalid memory.");
+  await MemoryItem.deleteOne({ _id: req.params.itemId, userId: req.user._id });
+  res.json({ success: true });
+}));
+app.post("/memory/ask", requireAuth, asyncRoute(async (req, res) => {
+  if (!req.user.memoryEnabled) return fail(res, 403, "Turn on Mingo Memory before asking about saved memories.");
+  const question = req.body.question?.trim();
+  if (!question || question.length > 1000) return fail(res, 400, "Ask a question under 1,000 characters.");
+  const sources = await memorySources(req.user._id);
+  if (!sources.length) return res.json({ success: true, data: { answer: "Your private memory is empty so far. Save one of your messages or add a study note, then ask me again.", sources: [], method: "empty" } });
+  let queryEmbedding = null;
+  try { queryEmbedding = await memoryEmbedding(question); } catch (error) { console.error("Question embedding failed", error.message); }
+  const ranked = sources.map((source) => ({ ...source, score: queryEmbedding ? (source.embedding?.length === queryEmbedding.length ? cosineSimilarity(queryEmbedding, source.embedding) : 0) : overlapScore(question, `${source.title} ${source.text}`) }))
+    .sort((a, b) => b.score - a.score).slice(0, 5);
+  const hits = ranked.filter((source) => source.score > 0.08);
+  if (!hits.length) return res.json({ success: true, data: { answer: "I couldn't find a saved note or memory that answers that. Try different words or save the detail first.", sources: [], method: queryEmbedding ? "semantic" : "keyword" } });
+  let answer = hits.map((source, index) => `${index + 1}. ${source.title}: ${source.text.slice(0, 420)}`).join("\n\n");
+  let answeredBy = "retrieval";
+  if (process.env.OPENAI_API_KEY) {
+    try {
+      const response = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "Answer the user's question only from the private memory snippets provided. If they do not contain the answer, say you could not find it. Never invent details. Be concise and write in the user's language when clear.", input: `Question: ${question}\n\nPrivate memory snippets:\n${hits.map((source, index) => `[${index + 1}] ${source.title} (${new Date(source.createdAt).toLocaleDateString()}): ${source.text}`).join("\n\n")}`, max_output_tokens: 400 }) });
+      const payload = await response.json().catch(() => ({}));
+      const generated = payload.output?.flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("\n").trim();
+      if (response.ok && generated) { answer = generated; answeredBy = "ai"; }
+      else console.error("Memory answer generation failed", payload.error?.message || response.status);
+    } catch (error) { console.error("Memory answer request failed", error.message); }
+  }
+  res.json({ success: true, data: { answer, answeredBy, method: queryEmbedding ? "semantic" : "keyword", sources: hits.map(({ sourceId, sourceType, title, text, createdAt, score }) => ({ sourceId, sourceType, title, snippet: text.slice(0, 240), createdAt, score })) } });
+}));
+app.post("/memory/compare", requireAuth, asyncRoute(async (req, res) => {
+  if (!req.user.memoryEnabled) return fail(res, 403, "Turn on Mingo Memory to compare search results.");
+  const question = req.body.question?.trim();
+  if (!question || question.length > 1000) return fail(res, 400, "Enter a question under 1,000 characters.");
+  const sources = await memorySources(req.user._id); let vector = null;
+  try { vector = await memoryEmbedding(question); } catch (error) { console.error("Comparison embedding failed", error.message); }
+  const rank = (score) => sources.map((source) => ({ title: source.title, sourceType: source.sourceType, score: score(source) })).sort((a, b) => b.score - a.score).slice(0, 5);
+  res.json({ success: true, data: { semantic: vector ? rank((source) => source.embedding?.length === vector.length ? cosineSimilarity(vector, source.embedding) : 0) : null, keyword: rank((source) => overlapScore(question, `${source.title} ${source.text}`)), semanticAvailable: Boolean(vector) } });
 }));
 app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
   if (!process.env.OPENAI_API_KEY) return fail(res, 503, "Study AI is not connected yet. Add OPENAI_API_KEY in Render environment variables.");

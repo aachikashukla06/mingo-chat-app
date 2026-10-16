@@ -91,15 +91,16 @@ const Register = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-base-200 px-4">
+    <div className="min-h-screen flex items-center justify-center bg-base-200 px-4 auth-page auth-register-page">
       <div className="w-full max-w-xl">
-        <div className="card bg-base-100 shadow-xl">
+        <div className="card bg-base-100 shadow-xl auth-card">
           <div className="card-body">
+            <div className="auth-mark">m<span>✳</span></div>
             <h2 className="card-title text-3xl justify-center text-primary">
-              Register
+              Make your space
             </h2>
             <p className="text-center text-base-content/70 mb-6">
-              Hello New User 🫡
+              A little place for your favorite people. ✨
             </p>
 
             <form onSubmit={handleSubmit} onReset={handleClearForm} className="space-y-4">

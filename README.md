@@ -16,13 +16,16 @@ The server serves uploaded media from `server/uploads`; files up to 50 MB are ac
 ## New Mingo features
 
 - **Reels:** a vertical, scroll-snapping YouTube embed feed. Add public YouTube or Shorts links in the Reels tab.
-- **Study Buddy & Notes:** the AI endpoint uses the OpenAI Responses API. Set `OPENAI_API_KEY` in the server environment (Render: service → Environment) to enable answers. The key stays on the server; never put it in the client. `OPENAI_MODEL` is optional and defaults to `gpt-4.1-mini`. API usage may incur charges. Notes are saved in the current browser's local storage.
+- **Study Buddy & Notes:** the AI endpoint uses the OpenAI Responses API. Set `OPENAI_API_KEY` in the server environment (Render: service → Environment) to enable answers. The key stays on the server; never put it in the client. `OPENAI_MODEL` is optional and defaults to `gpt-4.1-mini`. API usage may incur charges. Notes are stored in MongoDB and belong to the signed-in account.
+- **Mingo Memory:** switch it on per account to ask questions about your notes and chat details you explicitly save with **Remember**. It only accepts your own sent text messages; it never indexes your partner's messages. Answers show the matching note/message and date. With `OPENAI_API_KEY`, Mingo uses `text-embedding-3-small` for semantic search and the Responses API for grounded answers. Set `MEMORY_EMBEDDING_MODEL` to override the embedding model, if needed. Without an OpenAI key, it falls back to keyword search and displays the matching saved details. The account can turn memory off and delete notes or saved memories.
 - **Stories:** text stories with optional YouTube/Spotify links, shared only with the selected chat contact, saved in MongoDB, and shown for 24 hours.
 - **Listen together:** share a YouTube link and sync play/pause with the selected chat contact while both people have Mingo open. Spotify links can open on Spotify, but synchronized playback needs Spotify account authorization and is not enabled.
 - **Presence:** chat contacts show online state or when they were last seen; the server saves the last-seen time when their final connected tab leaves.
 - **Back navigation:** signing in or registering replaces the auth page in browser history. Opening a conversation adds one in-app history step so Back returns to the conversation list first.
 
 The server-side AI route follows the [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses).
+
+For the AIML project report, prepare a consented or synthetic set of search questions with their relevant note/message IDs. Compare keyword search with semantic search using Recall@5 and MRR@5, then manually score whether generated answers are supported by the citations. The **Compare keyword vs semantic results** control helps inspect the top-ranked results for a question.
 
 ## Production notes
 

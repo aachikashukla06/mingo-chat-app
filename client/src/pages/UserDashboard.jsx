@@ -96,7 +96,7 @@ const UserDashboard = () => {
   };
 
   return (
-    <div className="container mx-auto mt-10 mb-10 max-w-2xl px-4">
+    <div className="container mx-auto mt-10 mb-10 max-w-2xl px-4 profile-page">
       <h1 className="text-4xl font-bold mb-8 text-center">User Dashboard</h1>
 
       {error && (

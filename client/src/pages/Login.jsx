@@ -41,15 +41,16 @@ const Login = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-base-200 px-4">
+    <div className="min-h-screen flex items-center justify-center bg-base-200 px-4 auth-page auth-login-page">
       <div className="w-full max-w-md">
-        <div className="card bg-base-100 shadow-xl">
+        <div className="card bg-base-100 shadow-xl auth-card">
           <div className="card-body">
+            <div className="auth-mark">m<span>✳</span></div>
             <h2 className="card-title text-3xl justify-center text-primary">
-              Login
+              Welcome back
             </h2>
             <p className="text-center text-base-content/70 mb-6">
-              Welcome back 👋
+              Your favorite little corner is waiting. 👋
             </p>
 
             <form onSubmit={handleSubmit} onReset={handleClearForm} className="space-y-4">

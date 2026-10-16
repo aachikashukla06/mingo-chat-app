@@ -12,7 +12,7 @@ const App = () => {
   const path = useLocation().pathname;
   return (
     <>
-      <Toaster />
+      <Toaster position="top-center" toastOptions={{ duration: 3200, className: "mingo-toast" }} />
       {path !== "/chat" && <SiteHeader />}
       <Routes>
         <Route path="/" element={<Home />} />
