@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic, FiBookmark, FiCopy, FiX } from "react-icons/fi";
+import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic, FiBookmark, FiCopy, FiX, FiUserPlus, FiUserCheck } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
-import api, { backendUrl } from "../config/api";
+import api, { backendUrl, assetUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
 import useCalls from "../hooks/useCalls";
@@ -156,23 +156,34 @@ export default function Chat() {
     setMobileList(true);
     if (location.state?.conversation) navigate("/chat", { replace: true, state: null });
   };
+  const toggleFollow = async (person) => {
+    const wasFollowing = Boolean(person.following);
+    try {
+      if (wasFollowing) await api.delete(`/user/follow/${person._id}`);
+      else await api.post(`/user/follow/${person._id}`);
+      const following = !wasFollowing;
+      const update = (item) => String(item._id) === String(person._id) ? { ...item, following, followersCount: Math.max(0, (item.followersCount || 0) + (following ? 1 : -1)) } : item;
+      setContacts((people) => people.map(update)); setSelected((current) => current ? update(current) : current);
+      toast.success(following ? `Following ${person.fullName}` : `Unfollowed ${person.fullName}`);
+    } catch (error) { toast.error(error.response?.data?.message || "Couldn't update your circle."); }
+  };
 
   return <main className="messenger-shell">
     <aside className={`people-panel ${!mobileList ? "mobile-hidden" : ""}`}>
       <div className="brand-row"><div className="brand-mark">m<span>✦</span></div><div><div className="brand-name">mingo</div><div className="brand-tagline">a little closer, always</div></div><button className="icon-button logout-button" onClick={logout} title="Sign out"><FiLogOut /></button></div>
       <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Reels"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
-      <div className="profile-strip"><div className="avatar avatar-self">{initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><button className="icon-button" title="More"><FiMoreVertical /></button></div>
+      <button className="profile-strip" onClick={() => navigate("/dashboard")}><div className="avatar avatar-self">{user?.avatar ? <img src={assetUrl(user.avatar)} alt=""/> : initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><span className="profile-open-hint">Profile ↗</span></button>
       <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => setInviteOpen(true)} title="Invite your person"><FiPlus /></button></div>
       <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search people..." value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>
       <div className="chat-list">{loading ? <div className="list-empty">Finding your people…</div> : visibleContacts.length ? visibleContacts.map((person, index) => {
         const active = String(selected?._id) === String(person._id);
         const last = person.lastMessage;
-        return <button className={`person-row ${active ? "person-active" : ""}`} key={person._id} onClick={() => openContact(person)}>
-          <div className="avatar person-avatar" style={{ "--avatar-color": palette[index % palette.length] }}>{person.avatar ? <img src={person.avatar} alt="" /> : initials(person.fullName)}</div>
+        return <div className="person-row-wrap" key={person._id}><button className={`person-row ${active ? "person-active" : ""}`} onClick={() => openContact(person)}>
+          <div className="avatar person-avatar" style={{ "--avatar-color": palette[index % palette.length] }}>{person.avatar ? <img src={assetUrl(person.avatar)} alt="" /> : initials(person.fullName)}</div>
           <div className="person-copy"><div className="person-name-line"><strong>{person.fullName}</strong><time>{stamp(last?.createdAt)}</time></div><div className="person-preview">{last?.message || "Say hello and start a conversation ✨"}</div></div>
           <span className={`person-last-seen ${person.online ? "presence-online" : ""}`}>{presenceText(person)}</span>
           {person.online && <i className="person-online" />}
-        </button>;
+        </button><button type="button" className={`person-follow ${person.following ? "is-following" : ""}`} title={person.following ? "Unfollow" : "Follow"} aria-label={`${person.following ? "Unfollow" : "Follow"} ${person.fullName}`} onClick={() => toggleFollow(person)}>{person.following ? <FiUserCheck/> : <FiUserPlus/>}<span>{person.following ? "Following" : "Follow"}</span></button></div>;
       }) : <div className="list-empty">{contacts.length ? "No one by that name." : "No other members yet. Invite your partner to register and they’ll appear here."}</div>}</div>
       <div className="sidebar-note"><div className="note-icon">♡</div><div><strong>Your favorite people</strong><span>All the little moments, in one place.</span></div></div>
       <div className="sidebar-footer"><span>MADE FOR YOUR EVERYDAY</span><span>♡ &nbsp; mingo</span></div>
@@ -180,7 +191,7 @@ export default function Chat() {
 
     <section className={`conversation-panel ${mobileList ? "mobile-hidden" : ""}`}>
       {activeTab !== "chats" ? <><button className="feature-mobile-back" onClick={backToPeople}>‹ <span>Back to Mingo</span></button><FeatureHub tab={activeTab} user={user} contacts={contacts} selected={selected}/></> : selected ? <>
-        <header className="conversation-header"><button className="back-button" onClick={backToPeople}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span>{selected.online ? <><i className="online-dot" /> online</> : presenceText(selected)}</span></div><div className="header-actions"><button className="icon-button" title="Voice call" disabled={!!call} onClick={() => startCall(selected, "audio")}><FiPhone /></button><button className="icon-button" title="Video call" disabled={!!call} onClick={() => startCall(selected, "video")}><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options"><FiMoreVertical /></button></div></header>
+        <header className="conversation-header"><button className="back-button" onClick={backToPeople}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{selected.avatar ? <img src={assetUrl(selected.avatar)} alt=""/> : initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span>{selected.online ? <><i className="online-dot" /> online</> : presenceText(selected)}</span></div><div className="header-actions"><button className="icon-button" title="Voice call" disabled={!!call} onClick={() => startCall(selected, "audio")}><FiPhone /></button><button className="icon-button" title="Video call" disabled={!!call} onClick={() => startCall(selected, "video")}><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options"><FiMoreVertical /></button></div></header>
         <div className="conversation-scroll" ref={scrollRef}>
           <div className="chat-date"><span /> <small>YOUR LITTLE CORNER OF THE INTERNET</small> <span /></div>
           <div className="welcome-card"><div className="welcome-sparkle">✳</div><div className="welcome-title">A good day to say hi.</div><p>This is the beginning of your story with {selected.fullName.split(" ")[0]}.</p><div className="welcome-reaction">♡ &nbsp; make it a lovely one</div></div>

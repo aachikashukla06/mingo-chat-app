@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
-import api from "../config/api";
+import api, { assetUrl } from "../config/api";
 import { useNavigate } from "react-router-dom";
+import { FiCamera, FiUsers, FiHeart } from "react-icons/fi";
 
 const UserDashboard = () => {
   const { user, isLogin, setUser, setIsLogin } = useAuth();
@@ -11,21 +12,15 @@ const UserDashboard = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [formData, setFormData] = useState({
-    fullName: "",
-    email: "",
-    mobileNumber: "",
-  });
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [followStats, setFollowStats] = useState({ followers: 0, following: 0 });
+  const [formData, setFormData] = useState(() => ({
+    fullName: user?.fullName || "",
+    email: user?.email || "",
+    mobileNumber: user?.mobileNumber || "",
+  }));
 
-  useEffect(() => {
-    if (user) {
-      setFormData({
-        fullName: user.fullName || "",
-        email: user.email || "",
-        mobileNumber: user.mobileNumber || "",
-      });
-    }
-  }, [user]);
+  useEffect(() => { api.get("/user/follow-stats").then(({ data }) => setFollowStats(data.data || { followers: 0, following: 0 })).catch(() => {}); }, []);
 
   if (!isLogin) {
     return (
@@ -88,6 +83,26 @@ const UserDashboard = () => {
     }
   };
 
+  const handleAvatar = async (event) => {
+    const file = event.target.files?.[0]; event.target.value = "";
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 900_000) { setError("Choose a JPG, PNG, or WebP photo under 900 KB."); return; }
+    setAvatarBusy(true); setError(""); setSuccess("");
+    try {
+      const form = new FormData(); form.append("avatar", file);
+      const { data } = await api.put("/user/avatar", form);
+      const updatedUser = { ...user, ...data.data }; setUser(updatedUser); sessionStorage.setItem("AppUser", JSON.stringify(updatedUser)); setSuccess("Your profile photo is updated.");
+    } catch (err) { setError(err.response?.data?.message || "Couldn't update your photo."); }
+    finally { setAvatarBusy(false); }
+  };
+
+  const removeAvatar = async () => {
+    setAvatarBusy(true); setError("");
+    try { const { data } = await api.delete("/user/avatar"); const updatedUser = { ...user, ...data.data }; setUser(updatedUser); sessionStorage.setItem("AppUser", JSON.stringify(updatedUser)); setSuccess("Profile photo removed."); }
+    catch (err) { setError(err.response?.data?.message || "Couldn't remove your photo."); }
+    finally { setAvatarBusy(false); }
+  };
+
   const handleLogout = () => {
     setUser(null);
     sessionStorage.removeItem("AppUser");
@@ -110,6 +125,9 @@ const UserDashboard = () => {
           <span>{success}</span>
         </div>
       )}
+
+      <div className="profile-hero"><div className="profile-photo-wrap"><div className="profile-photo">{user?.avatar ? <img src={assetUrl(user.avatar)} alt={`${user.fullName}'s profile`}/> : <span>{user?.fullName?.split(" ").map((part) => part[0]).slice(0,2).join("").toUpperCase() || "M"}</span>}</div><label className="profile-photo-change" title="Change profile photo"><FiCamera/><input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatar} disabled={avatarBusy}/></label></div><div className="profile-hero-copy"><span className="eyebrow">YOUR MINGO PROFILE</span><h2>{user?.fullName || "Your profile"}</h2><p>A little space for the details your friends see.</p></div></div>
+      <div className="profile-social-stats"><div><FiHeart/><strong>{followStats.followers}</strong><span>followers</span></div><div><FiUsers/><strong>{followStats.following}</strong><span>following</span></div></div>
 
       {!isEditing ? (
         <div className="card bg-base-100 shadow-lg p-8">
@@ -146,6 +164,7 @@ const UserDashboard = () => {
           </div>
 
           <div className="flex flex-col gap-3">
+            {user?.avatar && <button onClick={removeAvatar} disabled={avatarBusy} className="btn btn-ghost w-full">{avatarBusy ? "Updating photo…" : "Remove profile photo"}</button>}
             <button onClick={handleEdit} className="btn btn-primary w-full">
               Edit Profile
             </button>
@@ -157,6 +176,7 @@ const UserDashboard = () => {
       ) : (
         <div className="card bg-base-100 shadow-lg p-8">
           <h2 className="text-2xl font-semibold mb-6">Edit Profile</h2>
+          <p className="profile-edit-tip">Tap the camera badge above to choose a profile photo. JPG, PNG, or WebP up to 900 KB.</p>
 
           <form onSubmit={handleSubmit} className="space-y-6">
             <div>

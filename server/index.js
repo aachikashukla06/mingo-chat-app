@@ -31,6 +31,7 @@ app.use(cookieParser());
 const userSchema = new mongoose.Schema({
   fullName: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   mobileNumber: String, password: { type: String, required: true }, avatar: String, lastSeen: Date,
+  following: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
   memoryEnabled: { type: Boolean, default: false },
 }, { timestamps: true });
 const messageSchema = new mongoose.Schema({
@@ -136,11 +137,65 @@ app.post("/auth/logout", (_req, res) => {
 });
 app.get("/auth/me", requireAuth, (req, res) => res.json({ data: publicUser(req.user) }));
 
+app.put("/user/profile", requireAuth, asyncRoute(async (req, res) => {
+  const fullName = req.body.fullName?.trim(); const email = req.body.email?.toLowerCase().trim();
+  if (!fullName || fullName.length > 80 || !email || !/^\S+@\S+\.\S+$/.test(email)) return fail(res, 400, "Enter a name and a valid email address.");
+  if (await User.exists({ email, _id: { $ne: req.user._id } })) return fail(res, 409, "That email address is already in use.");
+  req.user.fullName = fullName; req.user.email = email; req.user.mobileNumber = String(req.body.mobileNumber || "").slice(0, 30);
+  await req.user.save();
+  res.json({ success: true, message: "Profile updated.", data: publicUser(req.user) });
+}));
+app.put("/user/avatar", requireAuth, upload.single("avatar"), asyncRoute(async (req, res) => {
+  const avatar = req.file;
+  if (!avatar || !/^image\/(jpeg|png|webp)$/.test(avatar.mimetype) || avatar.size > 900_000) return fail(res, 400, "Choose a JPG, PNG, or WebP photo under 900 KB.");
+  const previous = req.user.avatar; const avatarId = new mongoose.Types.ObjectId();
+  const stream = mediaBucket().openUploadStreamWithId(avatarId, avatar.originalname, { contentType: avatar.mimetype });
+  await pipeline(Readable.from(avatar.buffer), stream);
+  req.user.avatar = `/user/avatar/${avatarId}`; await req.user.save();
+  const oldMatch = previous?.match(/^\/user\/avatar\/([a-f\d]{24})$/i);
+  if (oldMatch) { try { await mediaBucket().delete(new mongoose.Types.ObjectId(oldMatch[1])); } catch { /* old photo may already be gone */ } }
+  res.json({ success: true, data: publicUser(req.user) });
+}));
+app.delete("/user/avatar", requireAuth, asyncRoute(async (req, res) => {
+  const previous = req.user.avatar; req.user.avatar = ""; await req.user.save();
+  const oldMatch = previous?.match(/^\/user\/avatar\/([a-f\d]{24})$/i);
+  if (oldMatch) { try { await mediaBucket().delete(new mongoose.Types.ObjectId(oldMatch[1])); } catch { /* old photo may already be gone */ } }
+  res.json({ success: true, data: publicUser(req.user) });
+}));
+app.get("/user/avatar/:avatarId", asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.avatarId)) return fail(res, 400, "Invalid profile photo.");
+  const avatarUrl = `/user/avatar/${req.params.avatarId}`;
+  if (!await User.exists({ avatar: avatarUrl })) return fail(res, 404, "Profile photo not found.");
+  const id = new mongoose.Types.ObjectId(req.params.avatarId); const file = await mediaBucket().find({ _id: id }).next();
+  if (!file) return fail(res, 404, "Profile photo not found.");
+  res.set({ "Content-Type": file.contentType || "image/jpeg", "Content-Length": file.length, "Cache-Control": "private, max-age=3600" });
+  mediaBucket().openDownloadStream(id).on("error", () => { if (!res.headersSent) res.status(404).end(); }).pipe(res);
+}));
+app.post("/user/follow/:friendId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.friendId) || String(req.params.friendId) === String(req.user._id)) return fail(res, 400, "Choose another Mingo member.");
+  if (!await User.exists({ _id: req.params.friendId })) return fail(res, 404, "Person not found.");
+  await User.updateOne({ _id: req.user._id }, { $addToSet: { following: req.params.friendId } });
+  res.json({ success: true, data: { following: true } });
+}));
+app.delete("/user/follow/:friendId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.friendId)) return fail(res, 400, "Choose a valid Mingo member.");
+  await User.updateOne({ _id: req.user._id }, { $pull: { following: req.params.friendId } });
+  res.json({ success: true, data: { following: false } });
+}));
+app.get("/user/follow-stats", requireAuth, asyncRoute(async (req, res) => {
+  const [me, followers] = await Promise.all([User.findById(req.user._id).select("following").lean(), User.countDocuments({ following: req.user._id })]);
+  const following = me?.following?.length || 0;
+  res.json({ success: true, data: { following, followers } });
+}));
+
 app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
-  const allUsers = await User.find().select("fullName email avatar lastSeen").lean();
+  const allUsers = await User.find().select("fullName email avatar lastSeen following").lean();
+  const followerCounts = await User.aggregate([{ $unwind: "$following" }, { $group: { _id: "$following", count: { $sum: 1 } } }]);
+  const followersById = new Map(followerCounts.map((item) => [String(item._id), item.count]));
+  const myFollowing = new Set((req.user.following || []).map(String));
   const ordered = allUsers
     .filter((person) => String(person._id) !== String(req.user._id))
-    .map((person) => ({ ...person, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: null }))
+    .map((person) => ({ ...person, following: myFollowing.has(String(person._id)), followersCount: followersById.get(String(person._id)) || 0, followingCount: person.following?.length || 0, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: null }))
     .sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
   res.json({ success: true, data: ordered });
 }));
@@ -313,7 +368,9 @@ app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
   const question = req.body.question?.trim();
   const history = Array.isArray(req.body.history) ? req.body.history.slice(-8) : [];
   if (!question || question.length > 4000) return fail(res, 400, "Enter a question under 4,000 characters.");
-  const input = [...history.filter((item) => ["user", "assistant"].includes(item.role) && typeof item.content === "string").map(({ role, content }) => ({ role, content: content.slice(0, 4000) })), { role: "user", content: question }];
+  const notes = await StudyNote.find({ userId: req.user._id }).sort({ updatedAt: -1 }).limit(8).lean();
+  const noteContext = notes.length ? `\n\nThe user’s own saved study notes (use them when relevant):\n${notes.map((note, index) => `[${index + 1}] ${note.title}: ${note.text}`).join("\n\n").slice(0, 18000)}` : "";
+  const input = [...history.filter((item) => ["user", "assistant"].includes(item.role) && typeof item.content === "string").map(({ role, content }) => ({ role, content: content.slice(0, 4000) })), { role: "user", content: `${question}${noteContext}` }];
   let result;
   try {
     result = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "You are Mingo Study Buddy. Explain clearly for a student, use simple steps, help create revision notes and quizzes. Do not invent sources. Be supportive and concise.", input, max_output_tokens: 800 }) });
@@ -324,8 +381,14 @@ app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
   const payload = await result.json().catch(() => ({}));
   if (!result.ok) {
     console.error("Study assistant request failed", payload.error?.message || result.status);
-    if (result.status === 401) return fail(res, 503, "The Study AI key is invalid. Update OPENAI_API_KEY in Render → Environment.");
-    if (result.status === 429) return fail(res, 503, "The AI account has reached its limit. Check API billing and usage, then try again.");
+    if (result.status === 401 || result.status === 429) {
+      const rankedNotes = notes.map((note) => ({ ...note, score: overlapScore(question, `${note.title} ${note.text}`) })).sort((a, b) => b.score - a.score).filter((note) => note.score > 0.08).slice(0, 3);
+      const issue = result.status === 401 ? "The AI key needs attention." : "The AI service is temporarily unavailable or out of API credits.";
+      const answer = rankedNotes.length
+        ? `${issue} Here are the closest matches from your private saved notes:\n\n${rankedNotes.map((note, index) => `${index + 1}. ${note.title}\n${note.text.slice(0, 700)}`).join("\n\n")}\n\nTry asking again after the AI connection is available.`
+        : `${issue} I couldn't find a relevant saved note for this question. Check the API account’s usage and credits, or add a note here and ask me about it.`;
+      return res.json({ success: true, data: { answer, fallback: true } });
+    }
     if (result.status === 400 && /model/i.test(payload.error?.message || "")) return fail(res, 503, "The configured AI model is unavailable. Check OPENAI_MODEL in Render → Environment.");
     return fail(res, 502, "Study AI could not answer right now. Check the AI setup and try again.");
   }
