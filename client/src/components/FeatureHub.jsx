@@ -14,35 +14,42 @@ const getVideoId = (raw = "") => {
   } catch { return /^[\w-]{11}$/.test(raw.trim()) ? raw.trim() : ""; }
 };
 const themes = ["peach", "lavender", "ocean", "sunset"];
+const reelCollections = {
+  ForYou: { query: "trending viral shorts India", ids: ["dQw4w9WgXcQ", "9bZkp7q19f0", "jNQXAC9IVRw", "kJQP7kiw5Fk"] },
+  Music: { query: "music viral shorts", ids: ["kJQP7kiw5Fk", "YQHsXMglC9A", "OPf0YbXqDm0"] },
+  Laughs: { query: "funny comedy shorts", ids: ["9bZkp7q19f0", "L_jWHffIx5E", "jNQXAC9IVRw"] },
+  Learn: { query: "interesting science facts shorts", ids: ["M7lc1UVf-VE", "jNQXAC9IVRw"] },
+};
 
 function Reels() {
-  const collections = {
-    ForYou: ["dQw4w9WgXcQ", "9bZkp7q19f0", "jNQXAC9IVRw", "kJQP7kiw5Fk", "YQHsXMglC9A", "L_jWHffIx5E", "OPf0YbXqDm0", "hT_nvWreIhg"],
-    Music: ["kJQP7kiw5Fk", "YQHsXMglC9A", "OPf0YbXqDm0", "hT_nvWreIhg", "fJ9rUzIMcZQ", "dQw4w9WgXcQ"],
-    Laughs: ["9bZkp7q19f0", "L_jWHffIx5E", "jNQXAC9IVRw", "dQw4w9WgXcQ"],
-    Learn: ["M7lc1UVf-VE", "jNQXAC9IVRw", "9bZkp7q19f0"],
-  };
   const [category, setCategory] = useState("ForYou");
-  const [items, setItems] = useState(() => [...collections.ForYou].sort(() => Math.random() - 0.5));
-  const [feedBatch, setFeedBatch] = useState(0);
-  const [link, setLink] = useState("");
+  const [items, setItems] = useState(() => reelCollections.ForYou.ids.map((id) => ({ id, title: "A little something for you", channel: "YouTube" })));
+  const [pageToken, setPageToken] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [sourceReady, setSourceReady] = useState(false);
   const [likes, setLikes] = useState(() => { try { return JSON.parse(localStorage.getItem("mingo-reel-likes") || "[]"); } catch { return []; } });
   const [query, setQuery] = useState("");
+  const fetchReels = useCallback(async (term, append = false, token = "") => {
+    setLoading(true);
+    try {
+      const { data } = await api.get("/youtube/search", { params: { q: `${term} shorts`, kind: "reels", pageToken: token || undefined } });
+      setItems((current) => append ? [...current, ...(data.data || [])] : (data.data || []));
+      setPageToken(data.nextPageToken || ""); setSourceReady(true);
+    } catch (error) {
+      const isSetup = error.response?.status === 503;
+      if (isSetup) { if (!append) setItems(reelCollections[category].ids.map((id) => ({ id, title: `${category} pick`, channel: "YouTube" }))); toast("The starter reel picks are ready. Add a YouTube API key to unlock live search and endless fresh picks.", { icon: "✨" }); }
+      else toast.error(error.response?.data?.message || "Couldn’t load more reels.");
+      setSourceReady(false);
+    } finally { setLoading(false); }
+  }, [category]);
   const toggleLike = (id) => setLikes((current) => { const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id]; localStorage.setItem("mingo-reel-likes", JSON.stringify(next)); return next; });
-  const add = (event) => {
-    event.preventDefault();
-    const id = getVideoId(link);
-    if (!id) return toast.error("Paste a YouTube video or Shorts link.");
-    setItems((current) => [id, ...current.filter((item) => item !== id)]);
-    setLink("");
-    toast.success("Added to your scroll feed");
-  };
-  const changeCategory = (next) => { setCategory(next); setItems([...collections[next]].sort(() => Math.random() - 0.5)); setFeedBatch(0); };
-  const loadMore = () => { setItems((current) => [...current, ...[...collections[category]].sort(() => Math.random() - 0.5)]); setFeedBatch((count) => count + 1); };
-  const discover = (term) => window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(term + " shorts")}`, "_blank", "noopener,noreferrer");
+  useEffect(() => { const timer = window.setTimeout(() => fetchReels(reelCollections[category].query), 0); return () => window.clearTimeout(timer); }, [category, fetchReels]);
+  const changeCategory = (next) => { setCategory(next); setItems(reelCollections[next].ids.map((id) => ({ id, title: `${next} pick`, channel: "YouTube" }))); setPageToken(""); setQuery(""); };
+  const loadMore = () => { if (sourceReady && pageToken) fetchReels(reelCollections[category].query, true, pageToken); else toast("Add a YouTube API key to keep discovering fresh clips.", { icon: "✨" }); };
+  const discover = (event) => { event.preventDefault(); if (query.trim()) { setItems([]); setPageToken(""); fetchReels(query.trim()); } };
   return <div className="feature-page reels-page"><div className="feature-heading"><span className="feature-icon"><FiPlay /></span><div><span className="eyebrow">A LITTLE SCROLL BREAK</span><h2>Reels <span className="feature-live-pill">FOR YOU</span></h2><p>A ready-to-scroll mix of YouTube favorites. No link needed to start.</p></div><button className="reel-explore-button" onClick={() => window.open("https://www.youtube.com/shorts", "_blank", "noopener,noreferrer")}><FiArrowUpRight/> Explore Shorts</button></div>
-    <div className="reel-discover-bar"><div className="reel-categories">{[["ForYou","For you"],["Music","Music"],["Laughs","Laughs"],["Learn","Learn"]].map(([id,label])=><button type="button" className={category===id?"selected":""} key={id} onClick={()=>changeCategory(id)}>{label}</button>)}</div><form onSubmit={(e)=>{e.preventDefault();if(query.trim())discover(query.trim());}}><FiSearch/><input value={query} onChange={(e)=>setQuery(e.target.value)} placeholder="Find Shorts on YouTube"/><button disabled={!query.trim()}>Search</button></form></div>
-    <form className="feature-link-form reel-link-form" onSubmit={add}><FiYoutube /><input value={link} onChange={(e) => setLink(e.target.value)} placeholder="Or add a YouTube clip / Shorts link…"/><button><FiPlus/> Add</button></form><div className="reel-feed">{items.map((id, index) => <article className="reel-card" key={`${category}-${id}-${index}`}><iframe src={`https://www.youtube-nocookie.com/embed/${id}?playsinline=1&rel=0`} title={`YouTube clip ${index + 1}`} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /><div className="reel-side-actions"><button type="button" className={likes.includes(id)?"liked":""} onClick={()=>toggleLike(id)} aria-label="Like clip"><FiHeart/><span>{likes.includes(id)?"Liked":"Like"}</span></button><button type="button" onClick={()=>navigator.clipboard?.writeText(`https://youtu.be/${id}`).then(()=>toast.success("Clip link copied")).catch(()=>toast.error("Could not copy link."))} aria-label="Copy clip link"><FiExternalLink/><span>Share</span></button></div><div className="reel-caption"><strong>{category === "ForYou" ? "A little something for you" : `${category} mix`} · YouTube</strong><span>Swipe or scroll for the next clip. Tap the player to watch.</span></div></article>)}</div><button className="reel-more-button" onClick={loadMore}><FiShuffle/> More picks {feedBatch ? `· mix ${feedBatch + 1}` : "· keep scrolling"}</button><div className="reel-feed-end">Your mix changes each time you pick a category. YouTube Shorts opens directly for a full personalized feed.</div><p className="feature-footnote">YouTube clips play here when embedding is allowed. Discover opens YouTube’s own Shorts/search feed for endless personalized videos.</p></div>;
+    <div className="reel-discover-bar"><div className="reel-categories">{[["ForYou","For you"],["Music","Music"],["Laughs","Laughs"],["Learn","Learn"]].map(([id,label])=><button type="button" className={category===id?"selected":""} key={id} onClick={()=>changeCategory(id)}>{label}</button>)}</div><form onSubmit={discover}><FiSearch/><input value={query} onChange={(e)=>setQuery(e.target.value)} placeholder="Search clips and topics"/><button disabled={!query.trim() || loading}>Search</button></form></div>
+    {!sourceReady && <div className="feature-alert reel-api-hint"><FiYoutube/> Starter clips play below. Add <code>YOUTUBE_API_KEY</code> to Render to turn on live Shorts discovery and endless scrolling.</div>}{loading && <div className="music-loading">Finding a fresh mix…</div>}<div className="reel-feed">{items.map((item, index) => <article className="reel-card" key={`${category}-${item.id}-${index}`}><iframe src={`https://www.youtube-nocookie.com/embed/${item.id}?playsinline=1&rel=0`} title={item.title || `YouTube clip ${index + 1}`} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /><div className="reel-side-actions"><button type="button" className={likes.includes(item.id)?"liked":""} onClick={()=>toggleLike(item.id)} aria-label="Like clip"><FiHeart/><span>{likes.includes(item.id)?"Liked":"Like"}</span></button><button type="button" onClick={()=>navigator.clipboard?.writeText(`https://youtu.be/${item.id}`).then(()=>toast.success("Clip link copied")).catch(()=>toast.error("Could not copy link."))} aria-label="Copy clip link"><FiExternalLink/><span>Share</span></button></div><div className="reel-caption"><strong>{item.title}</strong><span>{item.channel || "YouTube"} · scroll for the next clip</span></div></article>)}</div><button className="reel-more-button" onClick={loadMore} disabled={loading || !pageToken && sourceReady}><FiShuffle/> {loading ? "Loading…" : "Load more reels"}</button><div className="reel-feed-end">Scroll vertically or use the wheel to move between clips. Videos play inside Mingo when YouTube allows embedding.</div><p className="feature-footnote">Mingo embeds YouTube’s video player so playback remains on this site. YouTube controls content availability and may show ads.</p></div>;
 }
 
 function Study({ user }) {
@@ -146,54 +153,117 @@ function Stories({ user, selected }) {
   return <div className="feature-page stories-page"><div className="feature-heading"><span className="feature-icon"><FiHeart /></span><div><span className="eyebrow">LITTLE MOMENTS</span><h2>Stories</h2><p>Share a thought with {selected?.fullName || "your partner"}. Stories disappear after 24 hours.</p></div></div><form className={`story-create story-theme-${theme}`} onSubmit={post}><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="What moment do you want to share?" maxLength={500}/><div className="story-create-bottom"><div className="story-themes">{themes.map((color) => <button type="button" key={color} aria-label={`${color} story theme`} className={`theme-dot ${color} ${theme === color ? "chosen" : ""}`} onClick={() => setTheme(color)}/>)}</div><button className="feature-primary" disabled={busy || !text.trim() || !selected}><FiPlus/> Share story</button></div><label className="story-music"><FiMusic/><input value={musicUrl} onChange={(e) => setMusicUrl(e.target.value)} placeholder="Add optional YouTube/Spotify music link"/></label></form><div className="story-list">{stories.map((story) => <button className={`story-tile story-theme-${story.theme}`} key={story._id} onClick={() => setActive(story)}><span className="story-avatar">{story.userId?.avatar ? <img src={assetUrl(story.userId.avatar)} alt=""/> : story.userId?.fullName?.slice(0,1)}</span><strong>{story.userId?._id === user?._id ? "Your story" : story.userId?.fullName || "Mingo friend"}</strong><p>{story.text}</p>{story.musicUrl && <small><FiMusic/> Music added</small>}<time>{new Date(story.createdAt).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}</time></button>)}</div>{active && <div className="story-viewer" onClick={() => setActive(null)}><button className="story-close">×</button><article className={`story-view-card story-theme-${active.theme}`} onClick={(e) => e.stopPropagation()}><strong>{active.userId?.fullName || "Your friend"}</strong><p>{active.text}</p>{active.musicUrl && <a href={active.musicUrl} target="_blank" rel="noreferrer"><FiMusic/> Open story music <FiExternalLink/></a>}{musicId && <iframe src={`https://www.youtube-nocookie.com/embed/${musicId}?autoplay=1`} title="Story music" allow="autoplay; encrypted-media"/>}</article></div>}</div>;
 }
 
+let youtubeApiPromise;
+const loadYoutubeApi = () => {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (!youtubeApiPromise) youtubeApiPromise = new Promise((resolve) => {
+    const previous = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => { previous?.(); resolve(window.YT); };
+    if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) { const script = document.createElement("script"); script.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(script); }
+  });
+  return youtubeApiPromise;
+};
+
+function YoutubeMusicPlayer({ videoId, playerRef, onPlayerState, onPlayerReady }) {
+  const hostRef = useRef(null);
+  const stateCallback = useRef(onPlayerState); const readyCallback = useRef(onPlayerReady);
+  useEffect(() => { stateCallback.current = onPlayerState; readyCallback.current = onPlayerReady; }, [onPlayerState, onPlayerReady]);
+  useEffect(() => {
+    if (!videoId || !hostRef.current) return undefined;
+    let alive = true; let player;
+    loadYoutubeApi().then((YT) => {
+      if (!alive || !hostRef.current) return;
+      player = new YT.Player(hostRef.current, { width: "100%", height: "100%", videoId, playerVars: { autoplay: 0, controls: 1, playsinline: 1, rel: 0, enablejsapi: 1, origin: window.location.origin }, events: {
+        onReady: (event) => { playerRef.current = event.target; readyCallback.current(event.target); },
+        onStateChange: (event) => stateCallback.current(event.data, event.target),
+      } });
+    }).catch(() => {});
+    return () => { alive = false; playerRef.current = null; player?.destroy(); };
+  }, [videoId, playerRef]);
+  return <div className="youtube-music-player"><div ref={hostRef} /></div>;
+}
+
 function MusicRoom({ contacts, user, selected }) {
   const peer = selected || contacts[0];
-  const categories = ["top hits", "bollywood", "punjabi hits", "pop", "hip hop", "rock", "lofi", "classical", "jazz", "latin pop"];
-  const [term, setTerm] = useState("top hits"); const [tracks, setTracks] = useState([]); const [track, setTrack] = useState(null); const [busy, setBusy] = useState(false); const [status, setStatus] = useState("Browse songs, choose a preview, then share a room code.");
-  const [roomCode, setRoomCode] = useState(""); const [joinCode, setJoinCode] = useState(""); const [roomCount, setRoomCount] = useState(0);
-  const audioRef = useRef(null); const roomRef = useRef(roomCode); const joinCodeRef = useRef(""); const suppressSyncRef = useRef(false); const pendingPlaybackRef = useRef(null);
+  const categories = ["top hits", "bollywood full songs", "punjabi songs", "pop hits", "hip hop", "rock classics", "lofi beats", "classical music", "jazz", "latin pop"];
+  const storageKey = `mingo-music-room-${user?._id || "guest"}`; const trackStorageKey = `${storageKey}-track`;
+  const [term, setTerm] = useState("top hits"); const [tracks, setTracks] = useState([]); const [track, setTrack] = useState(() => { try { return JSON.parse(localStorage.getItem(trackStorageKey) || "null"); } catch { return null; } }); const [busy, setBusy] = useState(false); const [status, setStatus] = useState("Search YouTube Music videos and play the full video inside Mingo.");
+  const [roomCode, setRoomCode] = useState(() => localStorage.getItem(storageKey) || ""); const [joinCode, setJoinCode] = useState(""); const [roomCount, setRoomCount] = useState(0);
+  const playerRef = useRef(null); const roomRef = useRef(roomCode); const joinCodeRef = useRef(""); const suppressSyncRef = useRef(false); const pendingPlaybackRef = useRef(null);
   useEffect(() => { roomRef.current = roomCode; }, [roomCode]);
   const search = useCallback(async (query) => {
     setBusy(true);
-    try { const { data } = await api.get("/music/search", { params: { q: query } }); setTracks(data.data || []); setStatus(data.data?.length ? `Showing ${data.data.length} songs for “${query}”.` : `No preview tracks found for “${query}”. Try another search.`); }
-    catch (error) { setTracks([]); setStatus(error.response?.data?.message || "Music search is unavailable. Try again."); }
+    try {
+      const { data } = await api.get("/youtube/search", { params: { q: `${query} full song` } });
+      const found = (data.data || []).map((item) => ({ id: item.id, videoId: item.id, title: item.title, artist: item.channel, artwork: item.artwork, genre: "YouTube", link: `https://www.youtube.com/watch?v=${item.id}` }));
+      setTracks(found); setStatus(found.length ? `Found ${found.length} full videos for “${query}”.` : `No videos found for “${query}”. Try another search.`);
+    } catch (error) { setTracks([]); setStatus(error.response?.data?.message || "Music search is unavailable. Try again."); }
     finally { setBusy(false); }
   }, []);
   useEffect(() => { const timer = window.setTimeout(() => search("top hits"), 0); return () => window.clearTimeout(timer); }, [search]);
   const applyRoomEvent = useCallback((event) => {
-    suppressSyncRef.current = true; window.setTimeout(() => { suppressSyncRef.current = false; }, 1000);
-    if (event.action === "load" && event.track) { setTrack(event.track); setStatus("Your listening partner picked a song."); return; }
-    const player = audioRef.current;
+    suppressSyncRef.current = true; window.setTimeout(() => { suppressSyncRef.current = false; }, 1200);
+    if (event.action === "load" && event.track) {
+      setTrack(event.track); localStorage.setItem(trackStorageKey, JSON.stringify(event.track)); pendingPlaybackRef.current = event;
+      if (playerRef.current && event.track.videoId) { playerRef.current.cueVideoById(event.track.videoId); pendingPlaybackRef.current = null; }
+      setStatus("Your listening partner picked a song. Press play when you’re ready."); return;
+    }
+    const player = playerRef.current;
     if (!player) { pendingPlaybackRef.current = event; return; }
-    if (Number.isFinite(event.time)) player.currentTime = event.time;
-    if (event.action === "play") player.play().catch(() => { pendingPlaybackRef.current = event; setStatus("Press play once to let your browser join the shared song."); });
-    if (event.action === "pause") player.pause();
-    if (event.action === "seek") player.currentTime = event.time || 0;
-  }, []);
+    if (Number.isFinite(event.time)) player.seekTo(event.time, true);
+    if (event.action === "play") player.playVideo();
+    if (event.action === "pause") player.pauseVideo();
+    if (event.action === "seek") player.seekTo(event.time || 0, true);
+  }, [trackStorageKey]);
+  const joinWithCode = useCallback((code, silent = false) => {
+    if (!code || !socketAPI.connected) { if (!silent) toast.error("Mingo is reconnecting. Please wait a moment and try again."); return; }
+    joinCodeRef.current = code;
+    socketAPI.emit("music-room:join", { code }, (result) => {
+      if (!result?.success) { joinCodeRef.current = ""; localStorage.removeItem(storageKey); if (!silent) toast.error(result?.message || "That room has expired. Create a new one."); setRoomCode(""); return; }
+      roomRef.current = result.code; setRoomCode(result.code); localStorage.setItem(storageKey, result.code); setRoomCount(result.count);
+      if (!silent) { setJoinCode(""); setStatus(`Joined listening room ${result.code}.`); toast.success("You joined the shared listening room."); }
+    });
+  }, [storageKey]);
+  useEffect(() => {
+    const connect = () => { if (roomRef.current) joinWithCode(roomRef.current, true); };
+    if (roomRef.current && socketAPI.connected) connect();
+    socketAPI.on("connect", connect);
+    return () => socketAPI.off("connect", connect);
+  }, [joinWithCode]);
   useEffect(() => {
     const sync = (event) => {
       if (String(event.from) === String(user?._id)) return;
       if (String(event.code) === String(roomRef.current)) applyRoomEvent(event);
-      else if (!roomRef.current && String(event.code) === String(joinCodeRef.current)) { setRoomCode(event.code); setRoomCount(2); applyRoomEvent(event); }
+      else if (!roomRef.current && String(event.code) === String(joinCodeRef.current)) { roomRef.current = event.code; setRoomCode(event.code); setRoomCount(2); applyRoomEvent(event); }
     };
     const presence = (event) => { if (String(event.code) === String(roomRef.current)) setRoomCount(event.count || 0); };
     socketAPI.on("music-room:sync", sync); socketAPI.on("music-room:presence", presence);
     return () => { socketAPI.off("music-room:sync", sync); socketAPI.off("music-room:presence", presence); };
   }, [applyRoomEvent, user?._id]);
   const sendRoomEvent = (event) => { if (roomRef.current) socketAPI.emit("music-room:sync", { ...event, code: roomRef.current }); };
-  const chooseTrack = (item) => { setTrack(item); setStatus(`Ready to play a preview of ${item.title}.`); sendRoomEvent({ action: "load", track: item }); };
-  const joinRoom = (event) => { event.preventDefault(); const code = joinCode.replace(/\D/g, "").slice(0, 6); if (code.length !== 6) return toast.error("Enter the 6-digit room code."); joinCodeRef.current = code; socketAPI.emit("music-room:join", { code }, (result) => { if (!result?.success) { joinCodeRef.current = ""; return toast.error(result?.message || "Couldn’t join the room."); } setRoomCode(result.code); setJoinCode(""); setRoomCount(result.count); setStatus(`Joined listening room ${result.code}.`); toast.success("You joined the shared listening room."); }); };
-  const createRoom = () => socketAPI.emit("music-room:create", (result) => { if (!result?.success) return toast.error("Couldn’t create a listening room."); setRoomCode(result.code); setRoomCount(result.count); setStatus("Room created. Send this code to your friend to join."); });
-  const copyCode = async () => { try { await navigator.clipboard.writeText(roomCode); toast.success("Room code copied."); } catch { toast.error("Copy didn’t work. Select and copy the code."); } };
-  const handlePause = () => { const player = audioRef.current; if (player && !suppressSyncRef.current) sendRoomEvent({ action: "pause", time: player.currentTime }); };
-  const onCanPlay = () => { const pending = pendingPlaybackRef.current; if (!pending) return; pendingPlaybackRef.current = null; applyRoomEvent(pending); };
-  return <div className="feature-page music-page"><div className="feature-heading"><span className="feature-icon"><FiHeadphones /></span><div><span className="eyebrow">SAME SONG, DIFFERENT PLACES</span><h2>Music room <span className="feature-live-pill">TOGETHER</span></h2><p>Search songs, play previews, and listen together with {peer?.fullName || "a friend"}.</p></div></div>
-    <section className="listening-room-card"><div><span className="eyebrow">PRIVATE LISTENING ROOM</span><strong>{roomCode ? `Room ${roomCode}` : "Make a room for two"}</strong><small>{roomCode ? `${roomCount || 1} listener${roomCount === 1 ? "" : "s"} connected · share the code with your friend` : "Create a 6-digit code or enter a friend’s code to join."}</small></div>{roomCode ? <div className="listening-room-code"><code>{roomCode}</code><button type="button" onClick={copyCode}>Copy code</button><button type="button" onClick={() => { socketAPI.emit("music-room:leave", { code: roomCode }); roomRef.current = ""; setRoomCode(""); setRoomCount(0); }}>Leave</button></div> : <div className="listening-room-actions"><button type="button" className="feature-primary" onClick={createRoom}>Create a room code</button><form onSubmit={joinRoom}><input aria-label="Listening room code" inputMode="numeric" maxLength={6} value={joinCode} onChange={(event) => setJoinCode(event.target.value.replace(/\D/g, ""))} placeholder="6-digit code"/><button type="submit">Join room</button></form></div>}</section>
+  const chooseTrack = (item) => { setTrack(item); localStorage.setItem(trackStorageKey, JSON.stringify(item)); setStatus(`Ready to play ${item.title} in Mingo.`); if (playerRef.current) playerRef.current.loadVideoById(item.videoId); sendRoomEvent({ action: "load", track: item }); };
+  const joinRoom = (event) => { event.preventDefault(); const code = joinCode.replace(/\D/g, "").slice(0, 6); if (code.length !== 6) return toast.error("Enter the 6-digit room code."); joinWithCode(code); };
+  const createRoom = () => { if (!socketAPI.connected) return toast.error("Mingo is reconnecting. Please wait a moment and try again."); socketAPI.emit("music-room:create", (result) => {
+    if (!result?.success) return toast.error("Couldn’t create a listening room. Check your connection and retry.");
+    roomRef.current = result.code; setRoomCode(result.code); localStorage.setItem(storageKey, result.code); setRoomCount(result.count); setStatus("Room created and saved on this device. Share the code with your friend.");
+    if (track) socketAPI.emit("music-room:sync", { code: result.code, action: "load", track });
+    toast.success("Your room code is ready and saved.");
+  }); };
+  const copyCode = async () => { try { await navigator.clipboard.writeText(roomCode); toast.success("Room code copied. You can switch to chat and come back later."); } catch { toast.error("Copy didn’t work. Select and copy the code."); } };
+  const leaveRoom = () => { socketAPI.emit("music-room:leave", { code: roomCode }); roomRef.current = ""; setRoomCode(""); setRoomCount(0); localStorage.removeItem(storageKey); toast("You left the listening room.", { icon: "🌙" }); };
+  const playerReady = (player) => { const pending = pendingPlaybackRef.current; if (!pending) return; pendingPlaybackRef.current = null; if (pending.action === "load" && pending.track?.videoId) player.cueVideoById(pending.track.videoId); else applyRoomEvent(pending); };
+  const playerState = (state, player) => {
+    if (suppressSyncRef.current || !roomRef.current) return;
+    if (state === window.YT?.PlayerState?.PLAYING) sendRoomEvent({ action: "play", time: player.getCurrentTime() });
+    if (state === window.YT?.PlayerState?.PAUSED) sendRoomEvent({ action: "pause", time: player.getCurrentTime() });
+  };
+  return <div className="feature-page music-page"><div className="feature-heading"><span className="feature-icon"><FiHeadphones /></span><div><span className="eyebrow">SAME SONG, DIFFERENT PLACES</span><h2>Music room <span className="feature-live-pill">TOGETHER</span></h2><p>Search and play full YouTube videos inside Mingo{peer ? ` · listening with ${peer.fullName}` : ""}.</p></div></div>
+    <section className="listening-room-card"><div><span className="eyebrow">PRIVATE LISTENING ROOM</span><strong>{roomCode ? `Room ${roomCode}` : "Make a room for two"}</strong><small>{roomCode ? `${roomCount || 1} listener${roomCount === 1 ? "" : "s"} connected · code is saved if you switch tabs` : "Create a 6-digit code or enter a friend’s code to join."}</small></div>{roomCode ? <div className="listening-room-code"><code>{roomCode}</code><button type="button" onClick={copyCode}>Copy code</button><button type="button" onClick={leaveRoom}>Leave</button></div> : <div className="listening-room-actions"><button type="button" className="feature-primary" onClick={createRoom}>Create a room code</button><form onSubmit={joinRoom}><input aria-label="Listening room code" inputMode="numeric" maxLength={6} value={joinCode} onChange={(event) => setJoinCode(event.target.value.replace(/\D/g, ""))} placeholder="6-digit code"/><button type="submit">Join room</button></form></div>}</section>
     <div className="music-search-controls"><form onSubmit={(event) => { event.preventDefault(); search(term.trim()); }}><FiSearch/><input value={term} onChange={(event) => setTerm(event.target.value)} placeholder="Search songs, artists, or moods"/><button disabled={busy || !term.trim()}>{busy ? "Searching…" : "Search music"}</button></form><div className="music-genre-chips">{categories.map((genre) => <button type="button" key={genre} className={term.toLowerCase() === genre ? "active" : ""} onClick={() => { setTerm(genre); search(genre); }}>{genre}</button>)}</div></div>
-    <div className="music-library-heading"><div><span className="eyebrow">MUSIC BROWSER</span><h3>{term || "Explore music"}</h3></div><span>{tracks.length} tracks</span></div>
-    <div className="music-track-grid">{tracks.map((item) => <article className={`music-track-card ${track?.id === item.id ? "active" : ""}`} key={item.id}><button type="button" className="music-track-pick" onClick={() => chooseTrack(item)}><img src={item.artwork} alt=""/><span><strong>{item.title}</strong><small>{item.artist}</small><em>{item.genre}</em></span><FiPlay/></button><a href={item.link} target="_blank" rel="noreferrer">Full song ↗</a></article>)}</div>{busy && <div className="music-loading">Finding songs…</div>}{!busy && !tracks.length && <div className="music-empty-results">{status}</div>}
-    <section className="shared-audio-card"><div className="shared-audio-heading"><img src={track?.artwork || ""} alt=""/><div><span className="eyebrow">NOW IN YOUR ROOM</span><strong>{track?.title || "Choose something to listen to"}</strong><small>{track?.artist || status}</small></div></div><audio ref={audioRef} key={track?.id || "empty"} src={track?.previewUrl} controls preload="none" onCanPlay={onCanPlay} onPlay={() => { if (!suppressSyncRef.current && roomRef.current) sendRoomEvent({ action: "play", time: audioRef.current?.currentTime || 0 }); }} onPause={handlePause} onSeeked={() => { if (!suppressSyncRef.current && roomRef.current) sendRoomEvent({ action: "seek", time: audioRef.current?.currentTime || 0 }); }} /><p>Song previews are available here. Use “Full song” to open the complete track in Apple Music.</p></section>
-    {!peer && <div className="feature-alert">Your friend needs to register before they’ll appear in your Mingo circle. You can still share the room code with them.</div>}<p className="feature-footnote">Search the Apple Music catalog without pasting links. Playback here uses the catalog’s short previews; full songs open in Apple Music. Shared-room playback follows your browser’s audio controls and may ask each listener to press play once.</p></div>;
+    <div className="music-library-heading"><div><span className="eyebrow">MUSIC BROWSER · FULL-LENGTH VIDEOS</span><h3>{term || "Explore music"}</h3></div><span>{tracks.length} videos</span></div>
+    <div className="music-track-grid">{tracks.map((item) => <article className={`music-track-card ${track?.id === item.id ? "active" : ""}`} key={item.id}><button type="button" className="music-track-pick" onClick={() => chooseTrack(item)}><img src={item.artwork} alt=""/><span><strong>{item.title}</strong><small>{item.artist}</small><em>Play inside Mingo</em></span><FiPlay/></button></article>)}</div>{busy && <div className="music-loading">Searching YouTube…</div>}{!busy && !tracks.length && <div className="music-empty-results">{status}</div>}
+    <section className="shared-audio-card"><div className="shared-audio-heading"><img src={track?.artwork || ""} alt=""/><div><span className="eyebrow">NOW PLAYING IN YOUR ROOM</span><strong>{track?.title || "Choose a full song to play"}</strong><small>{track?.artist || status}</small></div></div>{track?.videoId ? <YoutubeMusicPlayer key={track.videoId} videoId={track.videoId} playerRef={playerRef} onPlayerState={playerState} onPlayerReady={playerReady}/> : <div className="music-player-placeholder"><span>✦</span><strong>Your next song is waiting</strong><small>Search above to browse full-length music videos.</small></div>}<p>Full playback runs in YouTube’s embedded player here. Playback availability and ads are controlled by YouTube.</p></section>
+    <p className="feature-footnote">YouTube search needs a private <code>YOUTUBE_API_KEY</code> server setting. Room codes and the selected song are saved on this device, so changing tabs or refreshing won’t erase them. Your partner can join from their own device with the same code.</p></div>;
 }
 
 export default function FeatureHub({ tab, user, contacts, selected }) {

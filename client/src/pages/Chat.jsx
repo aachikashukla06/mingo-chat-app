@@ -30,6 +30,8 @@ export default function Chat() {
   const location = useLocation();
   const { user, setUser, setIsLogin } = useAuth();
   const [contacts, setContacts] = useState([]);
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchingPeople, setSearchingPeople] = useState(false);
   const [selected, setSelected] = useState(null);
   const [messages, setMessages] = useState([]);
   const [query, setQuery] = useState("");
@@ -77,7 +79,10 @@ export default function Chat() {
       if (people.length) setSelected((current) => current || people[0]);
     }).catch((error) => toast.error(error.response?.data?.message || "Couldn't reach the server. Check your connection and try again."))
       .finally(() => setLoading(false));
-    const refreshPeople = () => api.get("/user/allusers").then(({ data }) => setContacts(data.data || [])).catch(() => {});
+    const refreshPeople = () => api.get("/user/allusers").then(({ data }) => {
+      const people = data.data || []; const friendIds = new Set(people.map((person) => String(person._id)));
+      setContacts(people); setSearchResults((results) => results.filter((person) => !friendIds.has(String(person._id))));
+    }).catch(() => {});
     window.addEventListener("mingo:people-changed", refreshPeople);
     const joinRoom = () => socketAPI.emit("OmBhramyaNamah", user._id);
     const updatePresence = ({ userId, online, lastSeen }) => {
@@ -114,6 +119,19 @@ export default function Chat() {
     if (localVideoRef.current) localVideoRef.current.srcObject = localStream;
   }, [remoteStream, localStream, call?.type]);
   const visibleContacts = useMemo(() => contacts.filter((person) => person.fullName?.toLowerCase().includes(query.toLowerCase()) || person.email?.toLowerCase().includes(query.toLowerCase())), [contacts, query]);
+
+  useEffect(() => {
+    const term = query.trim();
+    if (term.length < 2) return undefined;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setSearchingPeople(true);
+      api.get("/user/search", { params: { q: term } }).then(({ data }) => { if (active) setSearchResults(data.data || []); })
+        .catch(() => { if (active) setSearchResults([]); })
+        .finally(() => { if (active) setSearchingPeople(false); });
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [query]);
 
   const sendMessage = async (event) => {
     event?.preventDefault();
@@ -168,6 +186,7 @@ export default function Chat() {
       else { const { data } = await api.post(`/user/follow/${person._id}`); following = Boolean(data.data?.following); followRequested = Boolean(data.data?.requested); }
       const update = (item) => String(item._id) === String(person._id) ? { ...item, following, followRequested, followersCount: Math.max(0, (item.followersCount || 0) + (following !== wasFollowing ? (following ? 1 : -1) : 0)) } : item;
       setContacts((people) => people.map(update)); setSelected((current) => current ? update(current) : current);
+      setSearchResults((people) => people.map((item) => String(item._id) === String(person._id) ? { ...item, followRequested } : item));
       toast.success(followRequested ? `Follow request sent to ${person.fullName}` : following ? `Following ${person.fullName}` : wasRequested ? "Follow request cancelled." : "Unfollowed.");
     } catch (error) { toast.error(error.response?.data?.message || "Couldn't update your circle."); }
   };
@@ -178,7 +197,7 @@ export default function Chat() {
       <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Reels"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
       <button className="profile-strip" onClick={() => navigate("/dashboard")}><div className="avatar avatar-self">{user?.avatar ? <img src={assetUrl(user.avatar)} alt=""/> : initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><span className="profile-open-hint">Profile ↗</span></button>
       <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => setInviteOpen(true)} title="Invite your person"><FiPlus /></button></div>
-      <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search people..." value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>
+      <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search friends or find someone new…" value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>
       <div className="chat-list">{loading ? <div className="list-empty">Finding your people…</div> : visibleContacts.length ? visibleContacts.map((person, index) => {
         const active = String(selected?._id) === String(person._id);
         const last = person.lastMessage;
@@ -187,8 +206,9 @@ export default function Chat() {
           <div className="person-copy"><div className="person-name-line"><strong>{person.fullName}</strong><time>{stamp(last?.createdAt)}</time></div><div className="person-preview">{last?.message || "Say hello and start a conversation ✨"}</div></div>
           <span className={`person-last-seen ${person.online ? "presence-online" : ""}`}>{presenceText(person)}</span>
           {person.online && <i className="person-online" />}
-        </button><button type="button" className={`person-follow ${person.following || person.followRequested ? "is-following" : ""}`} title={person.following ? "Unfollow" : person.followRequested ? "Cancel follow request" : "Send follow request"} aria-label={`${person.following ? "Unfollow" : person.followRequested ? "Cancel request to" : "Request to follow"} ${person.fullName}`} onClick={() => toggleFollow(person)}>{person.following || person.followRequested ? <FiUserCheck/> : <FiUserPlus/>}<span>{person.following ? "Following" : person.followRequested ? "Requested" : "Follow"}</span></button></div>;
-      }) : <div className="list-empty">{contacts.length ? "No one by that name." : "No other members yet. Invite your partner to register and they’ll appear here."}</div>}</div>
+        </button><button type="button" className={`person-follow ${person.connected || person.following || person.followRequested ? "is-following" : ""}`} disabled={person.connected} title={person.connected ? "Connected — you can chat" : person.following ? "Unfollow" : person.followRequested ? "Cancel follow request" : "Send follow request"} aria-label={`${person.connected ? "Connected to" : person.following ? "Unfollow" : person.followRequested ? "Cancel request to" : "Request to follow"} ${person.fullName}`} onClick={() => toggleFollow(person)}>{person.connected || person.following || person.followRequested ? <FiUserCheck/> : <FiUserPlus/>}<span>{person.connected ? "Friends" : person.following ? "Following" : person.followRequested ? "Requested" : "Follow"}</span></button></div>;
+      }) : <div className="list-empty">{contacts.length ? "No connected friends match yet." : "Your chats are private. Search for your person above, send a follow request, and chat after they accept."}</div>}</div>
+      {query.trim().length >= 2 && <section className="people-search-results"><div className="search-results-heading"><strong>Find people</strong><span>{searchingPeople ? "Searching…" : `${searchResults.length} results`}</span></div>{searchResults.length ? searchResults.map((person) => <article className="directory-person" key={person._id}><div className="avatar directory-avatar">{person.avatar ? <img src={assetUrl(person.avatar)} alt=""/> : initials(person.fullName)}</div><div className="directory-copy"><strong>{person.fullName}</strong><small>{person.requestReceived ? "Sent you a request · check your bell" : person.followRequested ? "Request sent · waiting for them" : "Not in your circle yet"}</small></div><button type="button" disabled={person.followRequested || person.requestReceived} onClick={() => toggleFollow({ ...person, following: false })}>{person.requestReceived ? "Check bell" : person.followRequested ? "Requested" : <><FiUserPlus/> Add</>}</button></article>) : !searchingPeople && <p className="search-results-empty">No new people found. Try another name.</p>}</section>}
       <div className="sidebar-note"><div className="note-icon">♡</div><div><strong>Your favorite people</strong><span>All the little moments, in one place.</span></div></div>
       <div className="sidebar-footer"><span>MADE FOR YOUR EVERYDAY</span><span>♡ &nbsp; mingo</span></div>
     </aside>
