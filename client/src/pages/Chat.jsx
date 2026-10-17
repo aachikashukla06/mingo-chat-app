@@ -7,6 +7,8 @@ import socketAPI from "../config/webSocket";
 import toast from "react-hot-toast";
 import useCalls from "../hooks/useCalls";
 import FeatureHub from "../components/FeatureHub";
+import ThemePicker from "../components/ThemePicker";
+import NotificationCenter from "../components/NotificationCenter";
 
 const initials = (name = "?") => name.split(" ").map((part) => part[0]).slice(0, 2).join("").toUpperCase();
 const palette = ["#e9b4a8", "#a9c4b8", "#c5b3d8", "#e7cf9d", "#9eb9d0"];
@@ -75,6 +77,8 @@ export default function Chat() {
       if (people.length) setSelected((current) => current || people[0]);
     }).catch((error) => toast.error(error.response?.data?.message || "Couldn't reach the server. Check your connection and try again."))
       .finally(() => setLoading(false));
+    const refreshPeople = () => api.get("/user/allusers").then(({ data }) => setContacts(data.data || [])).catch(() => {});
+    window.addEventListener("mingo:people-changed", refreshPeople);
     const joinRoom = () => socketAPI.emit("OmBhramyaNamah", user._id);
     const updatePresence = ({ userId, online, lastSeen }) => {
       const presence = { online, lastSeen: lastSeen || null };
@@ -84,7 +88,7 @@ export default function Chat() {
     socketAPI.on("connect", joinRoom);
     socketAPI.on("presence:update", updatePresence);
     if (socketAPI.connected) joinRoom();
-    return () => { socketAPI.off("connect", joinRoom); socketAPI.off("presence:update", updatePresence); socketAPI.emit("OmNamahShivay", user._id); };
+    return () => { window.removeEventListener("mingo:people-changed", refreshPeople); socketAPI.off("connect", joinRoom); socketAPI.off("presence:update", updatePresence); socketAPI.emit("OmNamahShivay", user._id); };
   }, [user, navigate]);
 
   useEffect(() => {
@@ -157,20 +161,20 @@ export default function Chat() {
     if (location.state?.conversation) navigate("/chat", { replace: true, state: null });
   };
   const toggleFollow = async (person) => {
-    const wasFollowing = Boolean(person.following);
+    const wasFollowing = Boolean(person.following); const wasRequested = Boolean(person.followRequested);
     try {
-      if (wasFollowing) await api.delete(`/user/follow/${person._id}`);
-      else await api.post(`/user/follow/${person._id}`);
-      const following = !wasFollowing;
-      const update = (item) => String(item._id) === String(person._id) ? { ...item, following, followersCount: Math.max(0, (item.followersCount || 0) + (following ? 1 : -1)) } : item;
+      let following = wasFollowing; let followRequested = false;
+      if (wasFollowing || wasRequested) await api.delete(`/user/follow/${person._id}`);
+      else { const { data } = await api.post(`/user/follow/${person._id}`); following = Boolean(data.data?.following); followRequested = Boolean(data.data?.requested); }
+      const update = (item) => String(item._id) === String(person._id) ? { ...item, following, followRequested, followersCount: Math.max(0, (item.followersCount || 0) + (following !== wasFollowing ? (following ? 1 : -1) : 0)) } : item;
       setContacts((people) => people.map(update)); setSelected((current) => current ? update(current) : current);
-      toast.success(following ? `Following ${person.fullName}` : `Unfollowed ${person.fullName}`);
+      toast.success(followRequested ? `Follow request sent to ${person.fullName}` : following ? `Following ${person.fullName}` : wasRequested ? "Follow request cancelled." : "Unfollowed.");
     } catch (error) { toast.error(error.response?.data?.message || "Couldn't update your circle."); }
   };
 
   return <main className="messenger-shell">
     <aside className={`people-panel ${!mobileList ? "mobile-hidden" : ""}`}>
-      <div className="brand-row"><div className="brand-mark">m<span>✦</span></div><div><div className="brand-name">mingo</div><div className="brand-tagline">a little closer, always</div></div><button className="icon-button logout-button" onClick={logout} title="Sign out"><FiLogOut /></button></div>
+      <div className="brand-row"><div className="brand-mark">m<span>✦</span></div><div><div className="brand-name">mingo</div><div className="brand-tagline">a little closer, always</div></div><ThemePicker compact/><NotificationCenter contacts={contacts} onOpenPerson={openContact}/><button className="icon-button logout-button" onClick={logout} title="Sign out"><FiLogOut /></button></div>
       <nav className="feature-nav" aria-label="Mingo features">{[["chats", <FiMessageCircle/>, "Chats"], ["reels", <span className="nav-reels-icon">▶</span>, "Reels"], ["study", <FiBookOpen/>, "Study"], ["stories", <FiHeart/>, "Stories"], ["music", <FiMusic/>, "Music"]].map(([tab, icon, label]) => <button key={tab} className={activeTab === tab ? "feature-nav-active" : ""} onClick={() => { setActiveTab(tab); setMobileList(false); }} title={label}>{icon}<span>{label}</span></button>)}</nav>
       <button className="profile-strip" onClick={() => navigate("/dashboard")}><div className="avatar avatar-self">{user?.avatar ? <img src={assetUrl(user.avatar)} alt=""/> : initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><span className="profile-open-hint">Profile ↗</span></button>
       <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => setInviteOpen(true)} title="Invite your person"><FiPlus /></button></div>
@@ -183,7 +187,7 @@ export default function Chat() {
           <div className="person-copy"><div className="person-name-line"><strong>{person.fullName}</strong><time>{stamp(last?.createdAt)}</time></div><div className="person-preview">{last?.message || "Say hello and start a conversation ✨"}</div></div>
           <span className={`person-last-seen ${person.online ? "presence-online" : ""}`}>{presenceText(person)}</span>
           {person.online && <i className="person-online" />}
-        </button><button type="button" className={`person-follow ${person.following ? "is-following" : ""}`} title={person.following ? "Unfollow" : "Follow"} aria-label={`${person.following ? "Unfollow" : "Follow"} ${person.fullName}`} onClick={() => toggleFollow(person)}>{person.following ? <FiUserCheck/> : <FiUserPlus/>}<span>{person.following ? "Following" : "Follow"}</span></button></div>;
+        </button><button type="button" className={`person-follow ${person.following || person.followRequested ? "is-following" : ""}`} title={person.following ? "Unfollow" : person.followRequested ? "Cancel follow request" : "Send follow request"} aria-label={`${person.following ? "Unfollow" : person.followRequested ? "Cancel request to" : "Request to follow"} ${person.fullName}`} onClick={() => toggleFollow(person)}>{person.following || person.followRequested ? <FiUserCheck/> : <FiUserPlus/>}<span>{person.following ? "Following" : person.followRequested ? "Requested" : "Follow"}</span></button></div>;
       }) : <div className="list-empty">{contacts.length ? "No one by that name." : "No other members yet. Invite your partner to register and they’ll appear here."}</div>}</div>
       <div className="sidebar-note"><div className="note-icon">♡</div><div><strong>Your favorite people</strong><span>All the little moments, in one place.</span></div></div>
       <div className="sidebar-footer"><span>MADE FOR YOUR EVERYDAY</span><span>♡ &nbsp; mingo</span></div>

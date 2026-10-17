@@ -147,51 +147,53 @@ function Stories({ user, selected }) {
 }
 
 function MusicRoom({ contacts, user, selected }) {
-  const playlists = [
-    { id: "37i9dQZF1DX0XUfTFmNBRM", title: "Bollywood Butter", mood: "Hindi hits" },
-    { id: "37i9dQZF1DXcBWIGoYBM5M", title: "Today’s Top Hits", mood: "Global pop" },
-    { id: "37i9dQZF1DX4WYpdgoIcn6", title: "Chill Hits", mood: "Slow down" },
-    { id: "37i9dQZF1DWWQRwui0ExPn", title: "lofi beats", mood: "Study time" },
-    { id: "37i9dQZF1DX10zKzsJ2jva", title: "Viva Latino", mood: "Latin energy" },
-    { id: "37i9dQZF1DX0XUsuxWHRQd", title: "RapCaviar", mood: "Hip-hop" },
-  ];
   const peer = selected || contacts[0];
-  const [url, setUrl] = useState(""); const [videoId, setVideoId] = useState(""); const [provider, setProvider] = useState("youtube"); const [playlistId, setPlaylistId] = useState(""); const [status, setStatus] = useState("Pick a playlist or YouTube song to begin.");
-  const mountRef = useRef(null); const playerRef = useRef(null); const pendingRef = useRef(null); const suppressSyncRef = useRef(false); const peerRef = useRef(peer); const applyRef = useRef(null);
-  useEffect(() => { peerRef.current = peer; }, [peer]);
-  const apply = useCallback((event) => {
-    if (event.provider === "spotify" && event.playlistId) { setProvider("spotify"); setPlaylistId(event.playlistId); setVideoId(""); setStatus("Your partner picked a Spotify playlist. Press play in the Spotify player."); return; }
-    if (event.provider === "youtube") setProvider("youtube");
-    if (event.videoId && event.videoId !== videoId) { pendingRef.current = event; setVideoId(event.videoId); setUrl(`https://youtu.be/${event.videoId}`); return; }
-    suppressSyncRef.current = true; window.setTimeout(() => { suppressSyncRef.current = false; }, 1200);
-    if (event.action === "play") { playerRef.current?.seekTo?.(event.time || 0, true); playerRef.current?.playVideo?.(); }
-    if (event.action === "pause") playerRef.current?.pauseVideo?.();
-  }, [videoId]);
-  useEffect(() => { applyRef.current = apply; }, [apply]);
+  const categories = ["top hits", "bollywood", "punjabi hits", "pop", "hip hop", "rock", "lofi", "classical", "jazz", "latin pop"];
+  const [term, setTerm] = useState("top hits"); const [tracks, setTracks] = useState([]); const [track, setTrack] = useState(null); const [busy, setBusy] = useState(false); const [status, setStatus] = useState("Browse songs, choose a preview, then share a room code.");
+  const [roomCode, setRoomCode] = useState(""); const [joinCode, setJoinCode] = useState(""); const [roomCount, setRoomCount] = useState(0);
+  const audioRef = useRef(null); const roomRef = useRef(roomCode); const joinCodeRef = useRef(""); const suppressSyncRef = useRef(false); const pendingPlaybackRef = useRef(null);
+  useEffect(() => { roomRef.current = roomCode; }, [roomCode]);
+  const search = useCallback(async (query) => {
+    setBusy(true);
+    try { const { data } = await api.get("/music/search", { params: { q: query } }); setTracks(data.data || []); setStatus(data.data?.length ? `Showing ${data.data.length} songs for “${query}”.` : `No preview tracks found for “${query}”. Try another search.`); }
+    catch (error) { setTracks([]); setStatus(error.response?.data?.message || "Music search is unavailable. Try again."); }
+    finally { setBusy(false); }
+  }, []);
+  useEffect(() => { const timer = window.setTimeout(() => search("top hits"), 0); return () => window.clearTimeout(timer); }, [search]);
+  const applyRoomEvent = useCallback((event) => {
+    suppressSyncRef.current = true; window.setTimeout(() => { suppressSyncRef.current = false; }, 1000);
+    if (event.action === "load" && event.track) { setTrack(event.track); setStatus("Your listening partner picked a song."); return; }
+    const player = audioRef.current;
+    if (!player) { pendingPlaybackRef.current = event; return; }
+    if (Number.isFinite(event.time)) player.currentTime = event.time;
+    if (event.action === "play") player.play().catch(() => { pendingPlaybackRef.current = event; setStatus("Press play once to let your browser join the shared song."); });
+    if (event.action === "pause") player.pause();
+    if (event.action === "seek") player.currentTime = event.time || 0;
+  }, []);
   useEffect(() => {
-    if (!videoId || provider !== "youtube") return undefined;
-    let cancelled = false;
-    const create = () => {
-      if (cancelled || !window.YT?.Player || !mountRef.current) return;
-      playerRef.current?.destroy();
-      playerRef.current = new window.YT.Player(mountRef.current, { videoId, playerVars: { playsinline: 1, origin: window.location.origin }, events: { onReady: () => { setStatus("Player ready. Start playback and your partner will sync."); const pending = pendingRef.current; if (pending?.videoId === videoId) { pendingRef.current = null; applyRef.current?.(pending); } }, onStateChange: ({ data }) => { const action = data === 1 ? "play" : data === 2 ? "pause" : null; if (action && !suppressSyncRef.current && peerRef.current?._id) socketAPI.emit("music:sync", { to: String(peerRef.current._id), action, videoId, time: playerRef.current?.getCurrentTime?.() || 0 }); } } });
+    const sync = (event) => {
+      if (String(event.from) === String(user?._id)) return;
+      if (String(event.code) === String(roomRef.current)) applyRoomEvent(event);
+      else if (!roomRef.current && String(event.code) === String(joinCodeRef.current)) { setRoomCode(event.code); setRoomCount(2); applyRoomEvent(event); }
     };
-    if (window.YT?.Player) create(); else {
-      const existing = document.querySelector('script[src="https://www.youtube.com/iframe_api"]');
-      const previous = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => { previous?.(); create(); };
-      if (!existing) { const script = document.createElement("script"); script.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(script); }
-    }
-    return () => { cancelled = true; playerRef.current?.destroy(); playerRef.current = null; };
-  }, [videoId, provider]);
-  useEffect(() => { const receive = (event) => { if (String(event.from) !== String(user?._id)) { setStatus("Your partner is controlling the shared player."); applyRef.current?.(event); } }; socketAPI.on("music:sync", receive); return () => socketAPI.off("music:sync", receive); }, [user?._id]);
-  const load = (event) => { event.preventDefault(); const id = getVideoId(url); if (!id) return toast.error("Add a valid YouTube song or video link."); setProvider("youtube"); setPlaylistId(""); setVideoId(id); setStatus("Loading shared YouTube music…"); if (peer?._id) socketAPI.emit("music:sync", { to: String(peer._id), provider: "youtube", action: "load", videoId: id }); };
-  const choosePlaylist = (playlist) => { setProvider("spotify"); setPlaylistId(playlist.id); setVideoId(""); setStatus(`${playlist.title} is ready. Press play in the Spotify player.`); if (peer?._id) socketAPI.emit("music:sync", { to: String(peer._id), provider: "spotify", playlistId: playlist.id, action: "load" }); };
-  const sendControl = (action) => { if (!playerRef.current || !videoId) return; const time = playerRef.current.getCurrentTime?.() || 0; apply({ action, time, videoId }); if (peer?._id) socketAPI.emit("music:sync", { to: String(peer._id), action, time, videoId }); };
-  return <div className="feature-page music-page"><div className="feature-heading"><span className="feature-icon"><FiHeadphones /></span><div><span className="eyebrow">SAME SONG, DIFFERENT PLACES</span><h2>Music room <span className="feature-live-pill">TOGETHER</span></h2><p>Choose a mood, press play, and share your pick with {peer?.fullName || "your person"}.</p></div></div>
-    <div className="music-source-tabs"><button className={provider==="spotify"?"selected":""} onClick={()=>setProvider("spotify")}><FiMusic/> Spotify playlists</button><button className={provider==="youtube"?"selected":""} onClick={()=>setProvider("youtube")}><FiYoutube/> YouTube song</button></div>
-    {provider === "spotify" ? <><div className="music-playlist-grid">{playlists.map((playlist)=><button key={playlist.id} className={`music-playlist ${playlistId===playlist.id?"active":""}`} onClick={()=>choosePlaylist(playlist)}><span className="playlist-art"><FiMusic/></span><span><strong>{playlist.title}</strong><small>{playlist.mood}</small></span><FiPlay/></button>)}</div><div className="music-player-shell spotify-player-shell">{playlistId ? <iframe className="spotify-player" src={`https://open.spotify.com/embed/playlist/${playlistId}?utm_source=generator&theme=0`} title="Spotify playlist player" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"/> : <div className="spotify-empty"><span><FiHeadphones/></span><strong>Pick a playlist to press play</strong><small>You and your partner can open the same playlist independently.</small></div>}</div><button className="music-search-link" onClick={()=>window.open("https://open.spotify.com/search", "_blank", "noopener,noreferrer")}><FiArrowUpRight/> Explore more on Spotify</button></> : <><div className="music-pick-row"><span><FiYoutube/> Add a song by link</span><form className="feature-link-form" onSubmit={load}><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Paste a YouTube song link…"/><button><FiMusic/> Share</button></form></div><div className="music-player-shell"><div ref={mountRef} className="shared-player">{!videoId && <div className="spotify-empty"><span><FiHeadphones/></span><strong>Your shared song appears here</strong><small>Choose YouTube or a Spotify playlist above.</small></div>}</div><div className="music-player-controls"><button onClick={() => sendControl("play")} disabled={!videoId}>▶ Play for both</button><button onClick={() => sendControl("pause")} disabled={!videoId}>Ⅱ Pause for both</button></div></div></>}
-    {!peer && <div className="feature-alert">Your partner needs to register before you can share a listening room.</div>}<div className="music-status"><FiMusic/>{status}</div><p className="feature-footnote">Spotify lets both of you listen to the same playlist, but playback controls are local to each listener. YouTube play/pause can sync in the Mingo room. Spotify playback follows its embed and account rules.</p></div>;
+    const presence = (event) => { if (String(event.code) === String(roomRef.current)) setRoomCount(event.count || 0); };
+    socketAPI.on("music-room:sync", sync); socketAPI.on("music-room:presence", presence);
+    return () => { socketAPI.off("music-room:sync", sync); socketAPI.off("music-room:presence", presence); };
+  }, [applyRoomEvent, user?._id]);
+  const sendRoomEvent = (event) => { if (roomRef.current) socketAPI.emit("music-room:sync", { ...event, code: roomRef.current }); };
+  const chooseTrack = (item) => { setTrack(item); setStatus(`Ready to play a preview of ${item.title}.`); sendRoomEvent({ action: "load", track: item }); };
+  const joinRoom = (event) => { event.preventDefault(); const code = joinCode.replace(/\D/g, "").slice(0, 6); if (code.length !== 6) return toast.error("Enter the 6-digit room code."); joinCodeRef.current = code; socketAPI.emit("music-room:join", { code }, (result) => { if (!result?.success) { joinCodeRef.current = ""; return toast.error(result?.message || "Couldn’t join the room."); } setRoomCode(result.code); setJoinCode(""); setRoomCount(result.count); setStatus(`Joined listening room ${result.code}.`); toast.success("You joined the shared listening room."); }); };
+  const createRoom = () => socketAPI.emit("music-room:create", (result) => { if (!result?.success) return toast.error("Couldn’t create a listening room."); setRoomCode(result.code); setRoomCount(result.count); setStatus("Room created. Send this code to your friend to join."); });
+  const copyCode = async () => { try { await navigator.clipboard.writeText(roomCode); toast.success("Room code copied."); } catch { toast.error("Copy didn’t work. Select and copy the code."); } };
+  const handlePause = () => { const player = audioRef.current; if (player && !suppressSyncRef.current) sendRoomEvent({ action: "pause", time: player.currentTime }); };
+  const onCanPlay = () => { const pending = pendingPlaybackRef.current; if (!pending) return; pendingPlaybackRef.current = null; applyRoomEvent(pending); };
+  return <div className="feature-page music-page"><div className="feature-heading"><span className="feature-icon"><FiHeadphones /></span><div><span className="eyebrow">SAME SONG, DIFFERENT PLACES</span><h2>Music room <span className="feature-live-pill">TOGETHER</span></h2><p>Search songs, play previews, and listen together with {peer?.fullName || "a friend"}.</p></div></div>
+    <section className="listening-room-card"><div><span className="eyebrow">PRIVATE LISTENING ROOM</span><strong>{roomCode ? `Room ${roomCode}` : "Make a room for two"}</strong><small>{roomCode ? `${roomCount || 1} listener${roomCount === 1 ? "" : "s"} connected · share the code with your friend` : "Create a 6-digit code or enter a friend’s code to join."}</small></div>{roomCode ? <div className="listening-room-code"><code>{roomCode}</code><button type="button" onClick={copyCode}>Copy code</button><button type="button" onClick={() => { socketAPI.emit("music-room:leave", { code: roomCode }); roomRef.current = ""; setRoomCode(""); setRoomCount(0); }}>Leave</button></div> : <div className="listening-room-actions"><button type="button" className="feature-primary" onClick={createRoom}>Create a room code</button><form onSubmit={joinRoom}><input aria-label="Listening room code" inputMode="numeric" maxLength={6} value={joinCode} onChange={(event) => setJoinCode(event.target.value.replace(/\D/g, ""))} placeholder="6-digit code"/><button type="submit">Join room</button></form></div>}</section>
+    <div className="music-search-controls"><form onSubmit={(event) => { event.preventDefault(); search(term.trim()); }}><FiSearch/><input value={term} onChange={(event) => setTerm(event.target.value)} placeholder="Search songs, artists, or moods"/><button disabled={busy || !term.trim()}>{busy ? "Searching…" : "Search music"}</button></form><div className="music-genre-chips">{categories.map((genre) => <button type="button" key={genre} className={term.toLowerCase() === genre ? "active" : ""} onClick={() => { setTerm(genre); search(genre); }}>{genre}</button>)}</div></div>
+    <div className="music-library-heading"><div><span className="eyebrow">MUSIC BROWSER</span><h3>{term || "Explore music"}</h3></div><span>{tracks.length} tracks</span></div>
+    <div className="music-track-grid">{tracks.map((item) => <article className={`music-track-card ${track?.id === item.id ? "active" : ""}`} key={item.id}><button type="button" className="music-track-pick" onClick={() => chooseTrack(item)}><img src={item.artwork} alt=""/><span><strong>{item.title}</strong><small>{item.artist}</small><em>{item.genre}</em></span><FiPlay/></button><a href={item.link} target="_blank" rel="noreferrer">Full song ↗</a></article>)}</div>{busy && <div className="music-loading">Finding songs…</div>}{!busy && !tracks.length && <div className="music-empty-results">{status}</div>}
+    <section className="shared-audio-card"><div className="shared-audio-heading"><img src={track?.artwork || ""} alt=""/><div><span className="eyebrow">NOW IN YOUR ROOM</span><strong>{track?.title || "Choose something to listen to"}</strong><small>{track?.artist || status}</small></div></div><audio ref={audioRef} key={track?.id || "empty"} src={track?.previewUrl} controls preload="none" onCanPlay={onCanPlay} onPlay={() => { if (!suppressSyncRef.current && roomRef.current) sendRoomEvent({ action: "play", time: audioRef.current?.currentTime || 0 }); }} onPause={handlePause} onSeeked={() => { if (!suppressSyncRef.current && roomRef.current) sendRoomEvent({ action: "seek", time: audioRef.current?.currentTime || 0 }); }} /><p>Song previews are available here. Use “Full song” to open the complete track in Apple Music.</p></section>
+    {!peer && <div className="feature-alert">Your friend needs to register before they’ll appear in your Mingo circle. You can still share the room code with them.</div>}<p className="feature-footnote">Search the Apple Music catalog without pasting links. Playback here uses the catalog’s short previews; full songs open in Apple Music. Shared-room playback follows your browser’s audio controls and may ask each listener to press play once.</p></div>;
 }
 
 export default function FeatureHub({ tab, user, contacts, selected }) {

@@ -5,6 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { randomInt } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -62,14 +63,30 @@ const memorySchema = new mongoose.Schema({
   embedding: { type: [Number], default: undefined },
 }, { timestamps: true });
 memorySchema.index({ userId: 1, sourceType: 1, sourceId: 1 }, { unique: true });
+const followRequestSchema = new mongoose.Schema({ from: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, to: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, status: { type: String, enum: ["pending", "accepted", "rejected"], default: "pending" } }, { timestamps: true });
+followRequestSchema.index({ from: 1, to: 1 }, { unique: true });
+const notificationSchema = new mongoose.Schema({ userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true }, actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, type: { type: String, enum: ["message", "call", "follow_request", "follow_accepted"], required: true }, text: { type: String, required: true, maxlength: 180 }, readAt: Date, meta: { type: mongoose.Schema.Types.Mixed, default: {} } }, { timestamps: true });
+notificationSchema.index({ userId: 1, createdAt: -1 });
+const listeningRoomSchema = new mongoose.Schema({ code: { type: String, required: true, unique: true }, owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, track: { type: mongoose.Schema.Types.Mixed, default: null }, action: { type: String, default: "pause" }, time: { type: Number, default: 0 }, expiresAt: { type: Date, required: true, expires: 0 } }, { timestamps: true });
 const User = mongoose.models.User || mongoose.model("User", userSchema);
 const Message = mongoose.models.Message || mongoose.model("Message", messageSchema);
 const Story = mongoose.models.Story || mongoose.model("Story", storySchema);
 const StudyNote = mongoose.models.StudyNote || mongoose.model("StudyNote", studyNoteSchema);
 const MemoryItem = mongoose.models.MemoryItem || mongoose.model("MemoryItem", memorySchema);
+const FollowRequest = mongoose.models.FollowRequest || mongoose.model("FollowRequest", followRequestSchema);
+const Notification = mongoose.models.Notification || mongoose.model("Notification", notificationSchema);
+const ListeningRoom = mongoose.models.ListeningRoom || mongoose.model("ListeningRoom", listeningRoomSchema);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
 const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "media" });
 const onlineSockets = new Map();
+const listeningRooms = new Map();
+
+const createNotification = async ({ userId, actorId, type, text, meta = {} }) => {
+  const notification = await Notification.create({ userId, actorId, type, text, meta });
+  const payload = { ...notification.toObject(), actor: await User.findById(actorId).select("fullName avatar").lean() };
+  io.to(String(userId)).emit("notification:new", payload);
+  return payload;
+};
 
 const leavePresence = (socket, userId = socket.data.userId) => {
   if (!socket.data.joined || !userId) return;
@@ -114,6 +131,14 @@ const issueSession = (res, user) => {
 };
 
 app.get("/api/health", (_req, res) => res.json({ name: "Mingo API", status: "ok" }));
+app.get("/music/search", requireAuth, asyncRoute(async (req, res) => {
+  const term = String(req.query.q || "top hits").trim().slice(0, 100);
+  if (!term) return res.json({ success: true, data: [] });
+  const response = await fetch(`https://itunes.apple.com/search?${new URLSearchParams({ term, entity: "song", limit: "24", country: "IN" })}`);
+  if (!response.ok) return fail(res, 502, "Music search is unavailable right now. Try again in a moment.");
+  const data = await response.json();
+  res.json({ success: true, data: (data.results || []).filter((track) => track.previewUrl).map((track) => ({ id: String(track.trackId), title: track.trackName, artist: track.artistName, album: track.collectionName || "Single", genre: track.primaryGenreName || "Music", artwork: track.artworkUrl100?.replace("100x100", "300x300") || "", previewUrl: track.previewUrl, link: track.trackViewUrl })) });
+}));
 app.post("/auth/register", asyncRoute(async (req, res) => {
   const { fullName, email, mobileNumber, password } = req.body;
   if (!fullName?.trim() || !email?.trim() || !password) return fail(res, 400, "Name, email, and password are required.");
@@ -173,14 +198,47 @@ app.get("/user/avatar/:avatarId", asyncRoute(async (req, res) => {
 }));
 app.post("/user/follow/:friendId", requireAuth, asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.friendId) || String(req.params.friendId) === String(req.user._id)) return fail(res, 400, "Choose another Mingo member.");
-  if (!await User.exists({ _id: req.params.friendId })) return fail(res, 404, "Person not found.");
-  await User.updateOne({ _id: req.user._id }, { $addToSet: { following: req.params.friendId } });
-  res.json({ success: true, data: { following: true } });
+  const recipient = await User.findById(req.params.friendId).select("fullName"); if (!recipient) return fail(res, 404, "Person not found.");
+  if (req.user.following.some((id) => String(id) === String(recipient._id))) return res.json({ success: true, data: { following: true, requested: false } });
+  let request = await FollowRequest.findOne({ from: req.user._id, to: recipient._id });
+  if (request?.status === "pending") return res.json({ success: true, data: { following: false, requested: true } });
+  if (request) { request.status = "pending"; await request.save(); }
+  else request = await FollowRequest.create({ from: req.user._id, to: recipient._id });
+  await createNotification({ userId: recipient._id, actorId: req.user._id, type: "follow_request", text: `${req.user.fullName} sent you a follow request.`, meta: { requestId: String(request._id) } });
+  res.json({ success: true, data: { following: false, requested: true } });
 }));
 app.delete("/user/follow/:friendId", requireAuth, asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.friendId)) return fail(res, 400, "Choose a valid Mingo member.");
   await User.updateOne({ _id: req.user._id }, { $pull: { following: req.params.friendId } });
+  const pending = await FollowRequest.findOneAndDelete({ from: req.user._id, to: req.params.friendId, status: "pending" });
+  if (pending) await Notification.updateMany({ userId: req.params.friendId, type: "follow_request", "meta.requestId": String(pending._id), readAt: { $exists: false } }, { $set: { readAt: new Date() } });
   res.json({ success: true, data: { following: false } });
+}));
+app.get("/user/follow-requests", requireAuth, asyncRoute(async (req, res) => {
+  const [incoming, outgoing] = await Promise.all([
+    FollowRequest.find({ to: req.user._id, status: "pending" }).sort({ createdAt: -1 }).populate("from", "fullName avatar").lean(),
+    FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean(),
+  ]);
+  res.json({ success: true, data: { incoming: incoming.map((item) => ({ _id: item._id, createdAt: item.createdAt, user: item.from })), outgoing: outgoing.map((item) => String(item.to)) } });
+}));
+app.patch("/user/follow-requests/:requestId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.requestId) || !["accept", "reject"].includes(req.body.action)) return fail(res, 400, "Choose accept or decline for this request.");
+  const request = await FollowRequest.findOne({ _id: req.params.requestId, to: req.user._id, status: "pending" });
+  if (!request) return fail(res, 404, "This follow request is no longer available.");
+  if (req.body.action === "accept") {
+    await Promise.all([User.updateOne({ _id: request.from }, { $addToSet: { following: request.to } }), FollowRequest.updateOne({ _id: request._id }, { $set: { status: "accepted" } })]);
+    await createNotification({ userId: request.from, actorId: req.user._id, type: "follow_accepted", text: `${req.user.fullName} accepted your follow request.` });
+  } else await FollowRequest.updateOne({ _id: request._id }, { $set: { status: "rejected" } });
+  await Notification.updateMany({ userId: req.user._id, type: "follow_request", "meta.requestId": String(request._id), readAt: { $exists: false } }, { $set: { readAt: new Date() } });
+  res.json({ success: true, data: { accepted: req.body.action === "accept" } });
+}));
+app.get("/notifications", requireAuth, asyncRoute(async (req, res) => {
+  const items = await Notification.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(40).populate("actorId", "fullName avatar").lean();
+  res.json({ success: true, data: items.map(({ actorId, ...item }) => ({ ...item, actor: actorId })) });
+}));
+app.patch("/notifications/read", requireAuth, asyncRoute(async (req, res) => {
+  await Notification.updateMany({ userId: req.user._id, readAt: { $exists: false } }, { $set: { readAt: new Date() } });
+  res.json({ success: true });
 }));
 app.get("/user/follow-stats", requireAuth, asyncRoute(async (req, res) => {
   const [me, followers] = await Promise.all([User.findById(req.user._id).select("following").lean(), User.countDocuments({ following: req.user._id })]);
@@ -189,13 +247,12 @@ app.get("/user/follow-stats", requireAuth, asyncRoute(async (req, res) => {
 }));
 
 app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
-  const allUsers = await User.find().select("fullName email avatar lastSeen following").lean();
-  const followerCounts = await User.aggregate([{ $unwind: "$following" }, { $group: { _id: "$following", count: { $sum: 1 } } }]);
-  const followersById = new Map(followerCounts.map((item) => [String(item._id), item.count]));
+  const [allUsers, followerCounts, requests] = await Promise.all([User.find().select("fullName email avatar lastSeen following").lean(), User.aggregate([{ $unwind: "$following" }, { $group: { _id: "$following", count: { $sum: 1 } } }]), FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean()]);
+  const followersById = new Map(followerCounts.map((item) => [String(item._id), item.count])); const requested = new Set(requests.map((item) => String(item.to)));
   const myFollowing = new Set((req.user.following || []).map(String));
   const ordered = allUsers
     .filter((person) => String(person._id) !== String(req.user._id))
-    .map((person) => ({ ...person, following: myFollowing.has(String(person._id)), followersCount: followersById.get(String(person._id)) || 0, followingCount: person.following?.length || 0, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: null }))
+    .map((person) => ({ ...person, following: myFollowing.has(String(person._id)), followRequested: requested.has(String(person._id)), followersCount: followersById.get(String(person._id)) || 0, followingCount: person.following?.length || 0, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: null }))
     .sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
   res.json({ success: true, data: ordered });
 }));
@@ -211,6 +268,7 @@ app.post("/user/send-message", requireAuth, asyncRoute(async (req, res) => {
   if (String(receiverID) === String(req.user._id)) return fail(res, 400, "You can’t message yourself.");
   if (!await User.exists({ _id: receiverID })) return fail(res, 404, "Person not found.");
   const saved = await Message.create({ senderId: req.user._id, receiverId: receiverID, message: message.trim() });
+  await createNotification({ userId: receiverID, actorId: req.user._id, type: "message", text: `${req.user.fullName} sent you a message.`, meta: { messageId: String(saved._id) } }).catch((error) => console.error("Message notification failed", error.message));
   res.status(201).json({ success: true, data: saved });
 }));
 app.post("/user/send-media", requireAuth, upload.single("media"), asyncRoute(async (req, res) => {
@@ -220,6 +278,7 @@ app.post("/user/send-media", requireAuth, upload.single("media"), asyncRoute(asy
   const mediaUpload = mediaBucket().openUploadStreamWithId(mediaId, req.file.originalname, { contentType: req.file.mimetype });
   await pipeline(Readable.from(req.file.buffer), mediaUpload);
   const saved = await Message.create({ senderId: req.user._id, receiverId: req.body.receiverID, message: req.body.caption?.trim() || "", mediaUrl: `/user/media/${mediaId}`, mediaType: req.file.mimetype, fileName: req.file.originalname });
+  await createNotification({ userId: req.body.receiverID, actorId: req.user._id, type: "message", text: `${req.user.fullName} shared a photo or video with you.`, meta: { messageId: String(saved._id) } }).catch((error) => console.error("Media notification failed", error.message));
   res.status(201).json({ success: true, data: saved });
 }));
 app.get("/user/media/:mediaId", requireAuth, asyncRoute(async (req, res) => {
@@ -437,6 +496,7 @@ io.on("connection", (socket) => {
     const room = io.sockets.adapter.rooms.get(String(to));
     if (!room?.size) return socket.emit("call:unavailable");
     io.to(String(to)).emit("call:incoming", { from: socket.data.userId, offer, callType: callType === "video" ? "video" : "audio" });
+    createNotification({ userId: to, actorId: socket.data.userId, type: "call", text: `Incoming ${callType === "video" ? "video" : "voice"} call.`, meta: { callType: callType === "video" ? "video" : "audio" } }).catch((error) => console.error("Call notification failed", error.message));
   });
   socket.on("call:answer", ({ to, answer } = {}) => {
     if (!socket.data.userId || !mongoose.isValidObjectId(to) || !answer?.sdp) return;
@@ -462,6 +522,49 @@ io.on("connection", (socket) => {
     const { to, ...event } = payload;
     if (!socket.data.userId || !mongoose.isValidObjectId(to)) return;
     io.to(String(to)).emit("music:sync", { ...event, from: socket.data.userId });
+  });
+  socket.on("music-room:create", async (callback) => {
+    if (!socket.data.userId || typeof callback !== "function") return;
+    try {
+      let code; do { code = String(randomInt(100000, 1000000)); } while (listeningRooms.has(code) || await ListeningRoom.exists({ code }));
+      const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
+      await ListeningRoom.create({ code, owner: socket.data.userId, expiresAt });
+      const room = `music-room:${code}`; listeningRooms.set(code, { owner: socket.data.userId, track: null, action: "pause", time: 0 });
+      socket.join(room); callback({ success: true, code, count: 1 });
+      setTimeout(() => { listeningRooms.delete(code); io.in(room).socketsLeave(room); }, 12 * 60 * 60 * 1000).unref?.();
+    } catch (error) { console.error("Listening room creation failed", error.message); callback({ success: false, message: "Couldn’t create the room. Try again." }); }
+  });
+  socket.on("music-room:join", async ({ code } = {}, callback) => {
+    const normalized = String(code || "").replace(/\D/g, "").slice(0, 6); let state = listeningRooms.get(normalized);
+    if (!state) { const savedRoom = await ListeningRoom.findOne({ code: normalized, expiresAt: { $gt: new Date() } }).lean(); if (savedRoom) { state = { owner: String(savedRoom.owner), track: savedRoom.track, action: savedRoom.action, time: savedRoom.time }; listeningRooms.set(normalized, state); } }
+    if (!socket.data.userId || !state) return typeof callback === "function" && callback({ success: false, message: "That listening room code is invalid or expired." });
+    const room = `music-room:${normalized}`; socket.join(room);
+    if (state.track) socket.emit("music-room:sync", { ...state, action: "load", code: normalized });
+    callback?.({ success: true, code: normalized, count: io.sockets.adapter.rooms.get(room)?.size || 1 });
+    io.to(room).emit("music-room:presence", { code: normalized, count: io.sockets.adapter.rooms.get(room)?.size || 1 });
+  });
+  socket.on("music-room:leave", ({ code } = {}) => {
+    const normalized = String(code || "").replace(/\D/g, "").slice(0, 6); const room = `music-room:${normalized}`;
+    if (!socket.data.userId || !socket.rooms.has(room)) return;
+    socket.leave(room);
+    io.to(room).emit("music-room:presence", { code: normalized, count: io.sockets.adapter.rooms.get(room)?.size || 0 });
+  });
+  socket.on("music-room:sync", (payload = {}) => {
+    const code = String(payload.code || "").replace(/\D/g, "").slice(0, 6); const room = `music-room:${code}`;
+    if (!socket.data.userId || !listeningRooms.has(code) || !socket.rooms.has(room)) return;
+    const { code: _code, ...event } = payload;
+    const state = listeningRooms.get(code);
+    if (event.action === "load" && event.track?.previewUrl?.startsWith("https://")) state.track = event.track;
+    if (["play", "pause", "seek"].includes(event.action)) { if (event.action !== "seek") state.action = event.action; state.time = Math.max(0, Number(event.time) || 0); }
+    ListeningRoom.updateOne({ code }, { $set: { track: state.track, action: state.action, time: state.time } }).catch((error) => console.error("Listening room sync save failed", error.message));
+    io.to(room).except(socket.id).emit("music-room:sync", { ...event, code, from: socket.data.userId });
+  });
+  socket.on("disconnecting", () => {
+    for (const room of socket.rooms) {
+      if (!room.startsWith("music-room:")) continue;
+      const code = room.slice("music-room:".length); const count = Math.max(0, (io.sockets.adapter.rooms.get(room)?.size || 1) - 1);
+      io.to(room).except(socket.id).emit("music-room:presence", { code, count });
+    }
   });
   socket.on("disconnect", () => leavePresence(socket));
 });
