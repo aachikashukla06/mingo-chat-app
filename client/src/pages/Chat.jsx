@@ -44,6 +44,7 @@ export default function Chat() {
   const [mobileList, setMobileList] = useState(!location.state?.conversation && !location.state?.featureTab);
   const [activeTab, setActiveTab] = useState(location.state?.featureTab || "chats");
   const scrollRef = useRef(null);
+  const activeChatVisibleRef = useRef(false);
   const fileRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const localVideoRef = useRef(null);
@@ -97,6 +98,15 @@ export default function Chat() {
   }, [user, navigate]);
 
   useEffect(() => {
+    activeChatVisibleRef.current = activeTab === "chats" && !mobileList;
+  }, [activeTab, mobileList]);
+
+  useEffect(() => {
+    if (activeTab !== "chats" || mobileList || !selected?._id) return;
+    api.post(`/user/read-messages/${selected._id}`).catch(() => {});
+  }, [selected?._id, activeTab, mobileList]);
+
+  useEffect(() => {
     if (!selected?._id) return undefined;
     let active = true;
     api.get(`/user/get-messages/${selected._id}`).then(({ data }) => { if (active) setMessages(data.data || []); })
@@ -105,12 +115,26 @@ export default function Chat() {
       if ([String(message.senderId), String(message.receiverId)].includes(String(selected._id)) &&
           [String(message.senderId), String(message.receiverId)].includes(String(user?._id))) {
         setMessages((current) => current.some((item) => String(item._id) === String(message._id)) ? current : [...current, message]);
+        if (String(message.senderId) === String(selected._id) && activeChatVisibleRef.current) {
+          api.post(`/user/read-messages/${selected._id}`).catch(() => {});
+        }
       }
       setContacts((people) => [...people].sort((a, b) => (String(a._id) === String(message.senderId) ? -1 : 0) - (String(b._id) === String(message.senderId) ? -1 : 0)));
     };
     socketAPI.on("receive", receive);
     return () => { active = false; socketAPI.off("receive", receive); };
   }, [selected, user?._id]);
+
+  useEffect(() => {
+    const updateReceipt = ({ _id, deliveredAt, readAt }) => {
+      if (!_id) return;
+      setMessages((current) => current.map((message) => String(message._id) === String(_id)
+        ? { ...message, deliveredAt: deliveredAt || message.deliveredAt, readAt: readAt || message.readAt }
+        : message));
+    };
+    socketAPI.on("message:status", updateReceipt);
+    return () => socketAPI.off("message:status", updateReceipt);
+  }, []);
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); }, [messages]);
   useEffect(() => {
@@ -227,7 +251,7 @@ export default function Chat() {
               {message.mediaType?.startsWith("video") && <video className="message-video" src={mediaUrl} controls />}
               {message.message && <div>{message.message}</div>}
               {own && message.message && memoryEnabled && <button type="button" className={`remember-message ${savedMemories.has(String(message._id)) ? "remembered" : ""}`} onClick={() => !savedMemories.has(String(message._id)) && rememberMessage(message)} title={savedMemories.has(String(message._id)) ? "Saved to your private memory" : "Save this message to your private Mingo Memory"}><FiBookmark/>{savedMemories.has(String(message._id)) ? "Saved" : "Remember"}</button>}
-              <time>{stamp(message.createdAt || message.updatedAt)} {own && <span className="read-ticks">✓✓</span>}</time>
+              <time>{stamp(message.createdAt || message.updatedAt)} {own && <span className={`read-ticks ${message.readAt ? "is-read" : message.deliveredAt ? "is-delivered" : "is-sent"}`} aria-label={message.readAt ? "Read" : message.deliveredAt ? "Delivered" : "Sent"} title={message.readAt ? "Seen" : message.deliveredAt ? "Delivered" : "Sent"}>{message.deliveredAt || message.readAt ? "✓✓" : "✓"}</span>}</time>
             </div></div>;
           })}
         </div>

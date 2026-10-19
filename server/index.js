@@ -39,6 +39,7 @@ const messageSchema = new mongoose.Schema({
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   receiverId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   message: { type: String, default: "" }, mediaUrl: String, mediaType: String, fileName: String,
+  deliveredAt: Date, readAt: Date,
 }, { timestamps: true });
 messageSchema.index({ senderId: 1, receiverId: 1, createdAt: 1 });
 const storySchema = new mongoose.Schema({
@@ -155,6 +156,26 @@ const issueSession = (res, user) => {
 };
 
 app.get("/api/health", (_req, res) => res.json({ name: "Mingo API", status: "ok" }));
+app.post("/music-rooms", requireAuth, asyncRoute(async (req, res) => {
+  const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const code = String(randomInt(100000, 1000000));
+    try {
+      const room = await ListeningRoom.create({ code, owner: req.user._id, expiresAt });
+      return res.status(201).json({ success: true, data: { code: room.code, expiresAt: room.expiresAt } });
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+    }
+  }
+  return fail(res, 503, "Couldn’t reserve a listening room code. Please try again.");
+}));
+app.get("/music-rooms/:code", requireAuth, asyncRoute(async (req, res) => {
+  const code = String(req.params.code || "");
+  if (!/^\d{6}$/.test(code)) return fail(res, 400, "Enter the complete 6-digit room code.");
+  const room = await ListeningRoom.findOne({ code, expiresAt: { $gt: new Date() } }).select("code expiresAt").lean();
+  if (!room) return fail(res, 404, "That listening room code is invalid or expired.");
+  res.json({ success: true, data: room });
+}));
 app.get("/music/search", requireAuth, asyncRoute(async (req, res) => {
   const term = String(req.query.q || "top hits").trim().slice(0, 100);
   if (!term) return res.json({ success: true, data: [] });
@@ -341,6 +362,16 @@ app.post("/user/send-media", requireAuth, upload.single("media"), asyncRoute(asy
   const saved = await Message.create({ senderId: req.user._id, receiverId: req.body.receiverID, message: req.body.caption?.trim() || "", mediaUrl: `/user/media/${mediaId}`, mediaType: req.file.mimetype, fileName: req.file.originalname });
   await createNotification({ userId: req.body.receiverID, actorId: req.user._id, type: "message", text: `${req.user.fullName} shared a photo or video with you.`, meta: { messageId: String(saved._id) } }).catch((error) => console.error("Media notification failed", error.message));
   res.status(201).json({ success: true, data: saved });
+}));
+app.post("/user/read-messages/:friendId", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.friendId)) return fail(res, 400, "Invalid conversation.");
+  await requireConnection(req.user._id, req.params.friendId);
+  const unread = await Message.find({ senderId: req.params.friendId, receiverId: req.user._id, readAt: { $exists: false } }).select("_id").lean();
+  if (!unread.length) return res.json({ success: true, data: { updated: 0 } });
+  const readAt = new Date(); const ids = unread.map((message) => message._id);
+  await Message.updateMany({ _id: { $in: ids }, readAt: { $exists: false } }, { $set: { deliveredAt: readAt, readAt } });
+  for (const _id of ids) io.to(String(req.params.friendId)).emit("message:status", { _id: String(_id), deliveredAt: readAt, readAt });
+  res.json({ success: true, data: { updated: ids.length } });
 }));
 app.get("/user/media/:mediaId", requireAuth, asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.mediaId)) return fail(res, 400, "Invalid media link.");
@@ -558,7 +589,13 @@ io.on("connection", (socket) => {
       if (!socket.data.userId || !payload?._id) return;
       const message = await Message.findById(payload._id).lean();
       if (!message || String(message.senderId) !== socket.data.userId) return;
-      io.to(String(message.receiverId)).emit("receive", message);
+      if (io.sockets.adapter.rooms.get(String(message.receiverId))?.size) {
+        const deliveredAt = message.deliveredAt || new Date();
+        if (!message.deliveredAt) await Message.updateOne({ _id: message._id, deliveredAt: { $exists: false } }, { $set: { deliveredAt } });
+        const delivered = { ...message, deliveredAt };
+        io.to(String(message.receiverId)).emit("receive", delivered);
+        io.to(String(message.senderId)).emit("message:status", { _id: String(message._id), deliveredAt, readAt: message.readAt || null });
+      }
     } catch (error) { console.error("Socket delivery failed", error.message); }
   });
   socket.on("call:offer", ({ to, offer, callType } = {}) => {
@@ -581,24 +618,44 @@ io.on("connection", (socket) => {
     relayToFriend(to, "music:sync", event);
   });
   socket.on("music-room:create", async (callback) => {
-    if (!socket.data.userId || typeof callback !== "function") return;
+    if (typeof callback !== "function") return;
+    const userId = socket.data.userId || socket.data.authenticatedUserId;
+    if (!userId) return callback({ success: false, message: "Please reconnect to Mingo and try again." });
+    socket.data.userId = userId;
     try {
-      let code; do { code = String(randomInt(100000, 1000000)); } while (listeningRooms.has(code) || await ListeningRoom.exists({ code }));
       const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
-      await ListeningRoom.create({ code, owner: socket.data.userId, expiresAt });
-      const room = `music-room:${code}`; listeningRooms.set(code, { owner: socket.data.userId, track: null, action: "pause", time: 0 });
+      let code; let created = false;
+      for (let attempt = 0; attempt < 8 && !created; attempt += 1) {
+        code = String(randomInt(100000, 1000000));
+        try { await ListeningRoom.create({ code, owner: userId, expiresAt }); created = true; }
+        catch (error) { if (error?.code !== 11000) throw error; }
+      }
+      if (!created) return callback({ success: false, message: "Couldn’t reserve a listening room code. Please try again." });
+      const room = `music-room:${code}`; listeningRooms.set(code, { owner: userId, track: null, action: "pause", time: 0 });
       socket.join(room); callback({ success: true, code, count: 1 });
       setTimeout(() => { listeningRooms.delete(code); io.in(room).socketsLeave(room); }, 12 * 60 * 60 * 1000).unref?.();
-    } catch (error) { console.error("Listening room creation failed", error.message); callback({ success: false, message: "Couldn’t create the room. Try again." }); }
+    } catch (error) { console.error("Listening room creation failed", error.message); callback({ success: false, message: error?.code === 11000 ? "That code was just taken. Try creating a new room." : "Couldn’t create the room. Try again." }); }
   });
   socket.on("music-room:join", async ({ code } = {}, callback) => {
-    const normalized = String(code || "").replace(/\D/g, "").slice(0, 6); let state = listeningRooms.get(normalized);
-    if (!state) { const savedRoom = await ListeningRoom.findOne({ code: normalized, expiresAt: { $gt: new Date() } }).lean(); if (savedRoom) { state = { owner: String(savedRoom.owner), track: savedRoom.track, action: savedRoom.action, time: savedRoom.time }; listeningRooms.set(normalized, state); } }
-    if (!socket.data.userId || !state) return typeof callback === "function" && callback({ success: false, message: "That listening room code is invalid or expired." });
-    const room = `music-room:${normalized}`; socket.join(room);
-    if (state.track) socket.emit("music-room:sync", { ...state, action: "load", code: normalized });
-    callback?.({ success: true, code: normalized, count: io.sockets.adapter.rooms.get(room)?.size || 1 });
-    io.to(room).emit("music-room:presence", { code: normalized, count: io.sockets.adapter.rooms.get(room)?.size || 1 });
+    const normalized = String(code || "");
+    if (typeof callback !== "function") return;
+    const userId = socket.data.userId || socket.data.authenticatedUserId;
+    if (!userId) return callback({ success: false, message: "Please reconnect to Mingo and try again." });
+    socket.data.userId = userId;
+    if (!/^\d{6}$/.test(normalized)) return callback({ success: false, message: "Enter the complete 6-digit room code." });
+    try {
+      let state = listeningRooms.get(normalized);
+      if (!state) {
+        const savedRoom = await ListeningRoom.findOne({ code: normalized, expiresAt: { $gt: new Date() } }).lean();
+        if (savedRoom) { state = { owner: String(savedRoom.owner), track: savedRoom.track, action: savedRoom.action, time: savedRoom.time }; listeningRooms.set(normalized, state); }
+      }
+      if (!state) return callback({ success: false, message: "That listening room code is invalid or expired." });
+      const room = `music-room:${normalized}`; socket.join(room);
+      if (state.track) socket.emit("music-room:sync", { ...state, action: "load", code: normalized });
+      const count = io.sockets.adapter.rooms.get(room)?.size || 1;
+      callback({ success: true, code: normalized, count });
+      io.to(room).emit("music-room:presence", { code: normalized, count });
+    } catch (error) { console.error("Listening room join failed", error.message); callback({ success: false, message: "Couldn’t join that room. Please retry." }); }
   });
   socket.on("music-room:leave", ({ code } = {}) => {
     const normalized = String(code || "").replace(/\D/g, "").slice(0, 6); const room = `music-room:${normalized}`;

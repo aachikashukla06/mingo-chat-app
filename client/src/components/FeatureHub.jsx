@@ -188,7 +188,7 @@ function MusicRoom({ contacts, user, selected }) {
   const categories = ["top hits", "bollywood full songs", "punjabi songs", "pop hits", "hip hop", "rock classics", "lofi beats", "classical music", "jazz", "latin pop"];
   const storageKey = `mingo-music-room-${user?._id || "guest"}`; const trackStorageKey = `${storageKey}-track`;
   const [term, setTerm] = useState("top hits"); const [tracks, setTracks] = useState([]); const [track, setTrack] = useState(() => { try { return JSON.parse(localStorage.getItem(trackStorageKey) || "null"); } catch { return null; } }); const [busy, setBusy] = useState(false); const [status, setStatus] = useState("Search YouTube Music videos and play the full video inside Mingo.");
-  const [roomCode, setRoomCode] = useState(() => localStorage.getItem(storageKey) || ""); const [joinCode, setJoinCode] = useState(""); const [roomCount, setRoomCount] = useState(0);
+  const [roomCode, setRoomCode] = useState(() => localStorage.getItem(storageKey) || ""); const [joinCode, setJoinCode] = useState(""); const [roomCount, setRoomCount] = useState(0); const [roomBusy, setRoomBusy] = useState(false); const [joiningRoom, setJoiningRoom] = useState(false);
   const playerRef = useRef(null); const roomRef = useRef(roomCode); const joinCodeRef = useRef(""); const suppressSyncRef = useRef(false); const pendingPlaybackRef = useRef(null);
   useEffect(() => { roomRef.current = roomCode; }, [roomCode]);
   const search = useCallback(async (query) => {
@@ -216,12 +216,21 @@ function MusicRoom({ contacts, user, selected }) {
     if (event.action === "seek") player.seekTo(event.time || 0, true);
   }, [trackStorageKey]);
   const joinWithCode = useCallback((code, silent = false) => {
-    if (!code || !socketAPI.connected) { if (!silent) toast.error("Mingo is reconnecting. Please wait a moment and try again."); return; }
+    if (!code || !socketAPI.connected) { if (!silent) toast.error("Mingo is reconnecting. Please wait a moment and try again."); return Promise.resolve(false); }
     joinCodeRef.current = code;
-    socketAPI.emit("music-room:join", { code }, (result) => {
-      if (!result?.success) { joinCodeRef.current = ""; localStorage.removeItem(storageKey); if (!silent) toast.error(result?.message || "That room has expired. Create a new one."); setRoomCode(""); return; }
-      roomRef.current = result.code; setRoomCode(result.code); localStorage.setItem(storageKey, result.code); setRoomCount(result.count);
-      if (!silent) { setJoinCode(""); setStatus(`Joined listening room ${result.code}.`); toast.success("You joined the shared listening room."); }
+    return new Promise((resolve) => {
+      socketAPI.timeout(10000).emit("music-room:join", { code }, (timeoutError, result) => {
+        if (timeoutError || !result?.success) {
+          joinCodeRef.current = "";
+          if (!silent) toast.error(result?.message || "Couldn’t join the room. Check the code and try again.");
+          resolve(false); return;
+        }
+        const previousCode = roomRef.current;
+        if (previousCode && previousCode !== result.code) socketAPI.emit("music-room:leave", { code: previousCode });
+        roomRef.current = result.code; setRoomCode(result.code); localStorage.setItem(storageKey, result.code); setRoomCount(result.count);
+        if (!silent) { setJoinCode(""); setStatus(`Joined listening room ${result.code}.`); toast.success("You joined the shared listening room."); }
+        resolve(true);
+      });
     });
   }, [storageKey]);
   useEffect(() => {
@@ -242,13 +251,31 @@ function MusicRoom({ contacts, user, selected }) {
   }, [applyRoomEvent, user?._id]);
   const sendRoomEvent = (event) => { if (roomRef.current) socketAPI.emit("music-room:sync", { ...event, code: roomRef.current }); };
   const chooseTrack = (item) => { setTrack(item); localStorage.setItem(trackStorageKey, JSON.stringify(item)); setStatus(`Ready to play ${item.title} in Mingo.`); if (playerRef.current) playerRef.current.loadVideoById(item.videoId); sendRoomEvent({ action: "load", track: item }); };
-  const joinRoom = (event) => { event.preventDefault(); const code = joinCode.replace(/\D/g, "").slice(0, 6); if (code.length !== 6) return toast.error("Enter the 6-digit room code."); joinWithCode(code); };
-  const createRoom = () => { if (!socketAPI.connected) return toast.error("Mingo is reconnecting. Please wait a moment and try again."); socketAPI.emit("music-room:create", (result) => {
-    if (!result?.success) return toast.error("Couldn’t create a listening room. Check your connection and retry.");
-    roomRef.current = result.code; setRoomCode(result.code); localStorage.setItem(storageKey, result.code); setRoomCount(result.count); setStatus("Room created and saved on this device. Share the code with your friend.");
-    if (track) socketAPI.emit("music-room:sync", { code: result.code, action: "load", track });
-    toast.success("Your room code is ready and saved.");
-  }); };
+  const joinRoom = async (event) => {
+    event.preventDefault(); const code = joinCode.replace(/\D/g, "").slice(0, 6);
+    if (code.length !== 6) return toast.error("Enter the 6-digit room code.");
+    if (!socketAPI.connected) return toast.error("Mingo is reconnecting. Please wait a moment and try again.");
+    setJoiningRoom(true);
+    try {
+      await api.get(`/music-rooms/${code}`);
+      await joinWithCode(code);
+    } catch (error) { toast.error(error.response?.data?.message || "Couldn’t check that room code. Please try again."); }
+    finally { setJoiningRoom(false); }
+  };
+  const createRoom = async () => {
+    if (roomBusy) return;
+    setRoomBusy(true);
+    try {
+      const { data } = await api.post("/music-rooms");
+      const code = data.data.code;
+      roomRef.current = code; setRoomCode(code); localStorage.setItem(storageKey, code); setRoomCount(1);
+      setStatus("Room created and saved on this device. Share the code with your friend.");
+      if (socketAPI.connected) await joinWithCode(code, true);
+      if (track && socketAPI.connected) socketAPI.emit("music-room:sync", { code, action: "load", track });
+      toast.success("Your room code is ready and saved.");
+    } catch (error) { toast.error(error.response?.data?.message || "Couldn’t create a listening room. Please retry."); }
+    finally { setRoomBusy(false); }
+  };
   const copyCode = async () => { try { await navigator.clipboard.writeText(roomCode); toast.success("Room code copied. You can switch to chat and come back later."); } catch { toast.error("Copy didn’t work. Select and copy the code."); } };
   const leaveRoom = () => { socketAPI.emit("music-room:leave", { code: roomCode }); roomRef.current = ""; setRoomCode(""); setRoomCount(0); localStorage.removeItem(storageKey); toast("You left the listening room.", { icon: "🌙" }); };
   const playerReady = (player) => { const pending = pendingPlaybackRef.current; if (!pending) return; pendingPlaybackRef.current = null; if (pending.action === "load" && pending.track?.videoId) player.cueVideoById(pending.track.videoId); else applyRoomEvent(pending); };
@@ -258,7 +285,7 @@ function MusicRoom({ contacts, user, selected }) {
     if (state === window.YT?.PlayerState?.PAUSED) sendRoomEvent({ action: "pause", time: player.getCurrentTime() });
   };
   return <div className="feature-page music-page"><div className="feature-heading"><span className="feature-icon"><FiHeadphones /></span><div><span className="eyebrow">SAME SONG, DIFFERENT PLACES</span><h2>Music room <span className="feature-live-pill">TOGETHER</span></h2><p>Search and play full YouTube videos inside Mingo{peer ? ` · listening with ${peer.fullName}` : ""}.</p></div></div>
-    <section className="listening-room-card"><div><span className="eyebrow">PRIVATE LISTENING ROOM</span><strong>{roomCode ? `Room ${roomCode}` : "Make a room for two"}</strong><small>{roomCode ? `${roomCount || 1} listener${roomCount === 1 ? "" : "s"} connected · code is saved if you switch tabs` : "Create a 6-digit code or enter a friend’s code to join."}</small></div>{roomCode ? <div className="listening-room-code"><code>{roomCode}</code><button type="button" onClick={copyCode}>Copy code</button><button type="button" onClick={leaveRoom}>Leave</button></div> : <div className="listening-room-actions"><button type="button" className="feature-primary" onClick={createRoom}>Create a room code</button><form onSubmit={joinRoom}><input aria-label="Listening room code" inputMode="numeric" maxLength={6} value={joinCode} onChange={(event) => setJoinCode(event.target.value.replace(/\D/g, ""))} placeholder="6-digit code"/><button type="submit">Join room</button></form></div>}</section>
+    <section className="listening-room-card"><div><span className="eyebrow">PRIVATE LISTENING ROOM</span><strong>{roomCode ? `Room ${roomCode}` : "Make a room for two"}</strong><small>{roomCode ? `${roomCount || 1} listener${roomCount === 1 ? "" : "s"} connected · code is saved if you switch tabs` : "Create a 6-digit code or enter a friend’s code to join."}</small></div><div className="listening-room-tools">{roomCode ? <div className="listening-room-code"><code>{roomCode}</code><button type="button" onClick={copyCode}>Copy code</button><button type="button" onClick={leaveRoom}>Leave</button></div> : <button type="button" className="feature-primary" onClick={createRoom} disabled={roomBusy}>{roomBusy ? "Creating…" : "Create a room code"}</button>}<form className="listening-room-join-form" onSubmit={joinRoom}><input aria-label="Listening room code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={joinCode} onChange={(event) => setJoinCode(event.target.value.replace(/\D/g, ""))} placeholder="6-digit code"/><button type="submit" disabled={joiningRoom || joinCode.length !== 6}>{joiningRoom ? "Joining…" : "Join room"}</button></form></div></section>
     <div className="music-search-controls"><form onSubmit={(event) => { event.preventDefault(); search(term.trim()); }}><FiSearch/><input value={term} onChange={(event) => setTerm(event.target.value)} placeholder="Search songs, artists, or moods"/><button disabled={busy || !term.trim()}>{busy ? "Searching…" : "Search music"}</button></form><div className="music-genre-chips">{categories.map((genre) => <button type="button" key={genre} className={term.toLowerCase() === genre ? "active" : ""} onClick={() => { setTerm(genre); search(genre); }}>{genre}</button>)}</div></div>
     <div className="music-library-heading"><div><span className="eyebrow">MUSIC BROWSER · FULL-LENGTH VIDEOS</span><h3>{term || "Explore music"}</h3></div><span>{tracks.length} videos</span></div>
     <div className="music-track-grid">{tracks.map((item) => <article className={`music-track-card ${track?.id === item.id ? "active" : ""}`} key={item.id}><button type="button" className="music-track-pick" onClick={() => chooseTrack(item)}><img src={item.artwork} alt=""/><span><strong>{item.title}</strong><small>{item.artist}</small><em>Play inside Mingo</em></span><FiPlay/></button></article>)}</div>{busy && <div className="music-loading">Searching YouTube…</div>}{!busy && !tracks.length && <div className="music-empty-results">{status}</div>}
