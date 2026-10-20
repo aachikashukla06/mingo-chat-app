@@ -1,0 +1,215 @@
+/* A little extra wonder across Mingo, while keeping the interface calm and readable. */
+:root {
+  --magic-plum: #8871a6;
+  --magic-mint: #a8c9b3;
+  --magic-glow: color-mix(in srgb, var(--theme-accent, #c77966) 20%, transparent);
+}
+
+body {
+  background-color: var(--theme-bg, #faf7f2);
+}
+
+#root {
+  min-height: 100vh;
+  isolation: isolate;
+}
+
+/* Slow, low-contrast color drift adds atmosphere without competing with content. */
+body::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  inset: -25vmax;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 18% 20%, color-mix(in srgb, var(--theme-accent, #c77966) 8%, transparent), transparent 33%),
+    radial-gradient(ellipse at 78% 70%, #a8c9b31a, transparent 34%),
+    radial-gradient(ellipse at 70% 8%, #b8a5cc12, transparent 26%);
+  animation: magic-drift 24s ease-in-out infinite alternate;
+}
+
+.site-header {
+  background: color-mix(in srgb, var(--theme-panel, #fffdfa) 82%, transparent);
+  box-shadow: 0 8px 30px #4c332008;
+}
+
+.site-brand-mark,
+.auth-mark,
+.brand-mark {
+  transition: transform .35s cubic-bezier(.2,.8,.2,1), box-shadow .35s ease;
+}
+
+.site-brand:hover .site-brand-mark,
+.brand-row:hover .brand-mark {
+  transform: rotate(-8deg) scale(1.06);
+  box-shadow: 0 10px 25px var(--magic-glow);
+}
+
+.site-signup,
+.home-cta,
+.send-button,
+.feature-primary,
+.new-chat {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.site-signup::after,
+.home-cta::after,
+.send-button::after,
+.feature-primary::after,
+.new-chat::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, #ffffff38 48%, transparent 70%);
+  transform: translateX(-130%);
+  transition: transform .65s ease;
+}
+
+.site-signup:hover::after,
+.home-cta:hover::after,
+.send-button:hover::after,
+.feature-primary:hover::after,
+.new-chat:hover::after {
+  transform: translateX(130%);
+}
+
+.home-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.home-kicker::before {
+  content: "✦";
+  color: var(--theme-accent, #c77966);
+  font-size: 12px;
+  animation: magic-twinkle 3s ease-in-out infinite;
+}
+
+.hero-chat-card {
+  border-color: color-mix(in srgb, var(--theme-accent, #c77966) 12%, white);
+  box-shadow: 0 28px 80px #5d443122, 0 0 0 8px #ffffff46;
+}
+
+.hero-orbit {
+  filter: blur(.3px);
+}
+
+.hero-sticker {
+  animation: sticker-float 4.5s ease-in-out infinite alternate, magic-glow 4s ease-in-out infinite;
+}
+
+.story-ring {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--theme-accent, #c77966) 8%, transparent), 0 9px 24px #6245301a;
+}
+
+.home-reel-card,
+.home-tools-row article,
+.feature-link-form,
+.study-chat,
+.notes-panel,
+.memory-card,
+.profile-page,
+.listening-room-card,
+.shared-audio-card,
+.music-track-card,
+.story-tile,
+.story-create,
+.help-feature-card {
+  box-shadow: 0 12px 32px #5037210b;
+  transition: transform .28s cubic-bezier(.2,.8,.2,1), box-shadow .28s ease, border-color .28s ease;
+}
+
+.feature-link-form:focus-within,
+.music-search-controls form:focus-within,
+.listening-room-join-form:focus-within {
+  border-color: color-mix(in srgb, var(--theme-accent, #c77966) 52%, white);
+  box-shadow: 0 0 0 4px var(--magic-glow), 0 12px 30px #5037210c;
+}
+
+.profile-strip,
+.conversation-header,
+.feature-nav,
+.sidebar-note {
+  backdrop-filter: blur(12px);
+}
+
+.conversation-panel,
+.people-panel {
+  box-shadow: 0 24px 70px #47352213;
+}
+
+.empty-heart,
+.music-player-placeholder > span,
+.feature-icon {
+  animation: magic-breathe 4s ease-in-out infinite;
+}
+
+.empty-heart svg,
+.welcome-sparkle,
+.home-footer i {
+  animation: magic-twinkle 3.5s ease-in-out infinite;
+}
+
+.message-bubble {
+  animation: bubble-land .28s cubic-bezier(.2,.8,.2,1) both;
+}
+
+.person-row:hover,
+.directory-person:hover,
+.music-track-card:hover,
+.story-preview:hover,
+.home-tools-row article:hover {
+  box-shadow: 0 12px 28px #50372112;
+}
+
+.mingo-toast {
+  border: 1px solid #ffffffc7 !important;
+  border-radius: 14px !important;
+  background: color-mix(in srgb, var(--theme-panel, #fffdfa) 92%, transparent) !important;
+  box-shadow: 0 16px 42px #32221724 !important;
+  backdrop-filter: blur(16px);
+}
+
+@keyframes magic-drift {
+  from { transform: translate3d(-1.2%, -1%, 0) rotate(-2deg) scale(1); }
+  to { transform: translate3d(1.2%, 1%, 0) rotate(2deg) scale(1.04); }
+}
+
+@keyframes magic-twinkle {
+  0%, 100% { opacity: .65; transform: scale(.92) rotate(-8deg); }
+  50% { opacity: 1; transform: scale(1.12) rotate(8deg); }
+}
+
+@keyframes magic-glow {
+  0%, 100% { filter: drop-shadow(0 5px 10px #c7796612); }
+  50% { filter: drop-shadow(0 8px 18px var(--magic-glow)); }
+}
+
+@keyframes magic-breathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes bubble-land {
+  from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 760px) {
+  body::before { animation-duration: 32s; }
+  .conversation-panel, .people-panel { box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
