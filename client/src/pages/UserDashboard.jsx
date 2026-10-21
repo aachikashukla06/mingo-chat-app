@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useAuth } from "../context/AuthContext";
 import api, { assetUrl } from "../config/api";
 import { useNavigate } from "react-router-dom";
-import { FiCamera, FiUsers, FiHeart } from "react-icons/fi";
+import { FiCamera, FiUsers, FiHeart, FiShield, FiUserX } from "react-icons/fi";
 
 const UserDashboard = () => {
   const { user, isLogin, setUser, setIsLogin } = useAuth();
@@ -14,6 +14,8 @@ const UserDashboard = () => {
   const [success, setSuccess] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [followStats, setFollowStats] = useState({ followers: 0, following: 0 });
+  const [privacy, setPrivacy] = useState({ discoverable: true, blocked: [] });
+  const [privacyBusy, setPrivacyBusy] = useState(false);
   const [formData, setFormData] = useState(() => ({
     fullName: user?.fullName || "",
     email: user?.email || "",
@@ -21,6 +23,7 @@ const UserDashboard = () => {
   }));
 
   useEffect(() => { api.get("/user/follow-stats").then(({ data }) => setFollowStats(data.data || { followers: 0, following: 0 })).catch(() => {}); }, []);
+  useEffect(() => { api.get("/user/privacy").then(({ data }) => setPrivacy(data.data || { discoverable: true, blocked: [] })).catch(() => {}); }, []);
 
   if (!isLogin) {
     return (
@@ -103,6 +106,18 @@ const UserDashboard = () => {
     finally { setAvatarBusy(false); }
   };
 
+  const changeDiscoverability = async (discoverable) => {
+    setPrivacyBusy(true);
+    try { const { data } = await api.patch("/user/privacy", { discoverable }); setPrivacy((current) => ({ ...current, discoverable: data.data.discoverable })); setSuccess(discoverable ? "People can find you in search again." : "Your profile is hidden from new-user search."); }
+    catch (err) { setError(err.response?.data?.message || "Couldn't update privacy settings."); }
+    finally { setPrivacyBusy(false); }
+  };
+
+  const unblock = async (person) => {
+    try { await api.delete(`/user/block/${person._id}`); setPrivacy((current) => ({ ...current, blocked: current.blocked.filter((item) => String(item._id) !== String(person._id)) })); setSuccess(`${person.fullName} was unblocked.`); }
+    catch (err) { setError(err.response?.data?.message || "Couldn't unblock this person."); }
+  };
+
   const handleLogout = () => {
     setUser(null);
     sessionStorage.removeItem("AppUser");
@@ -128,6 +143,8 @@ const UserDashboard = () => {
 
       <div className="profile-hero"><div className="profile-photo-wrap"><div className="profile-photo">{user?.avatar ? <img src={assetUrl(user.avatar)} alt={`${user.fullName}'s profile`}/> : <span>{user?.fullName?.split(" ").map((part) => part[0]).slice(0,2).join("").toUpperCase() || "M"}</span>}</div><label className="profile-photo-change" title="Change profile photo"><FiCamera/><input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatar} disabled={avatarBusy}/></label></div><div className="profile-hero-copy"><span className="eyebrow">YOUR MINGO PROFILE</span><h2>{user?.fullName || "Your profile"}</h2><p>A little space for the details your friends see.</p></div></div>
       <div className="profile-social-stats"><div><FiHeart/><strong>{followStats.followers}</strong><span>followers</span></div><div><FiUsers/><strong>{followStats.following}</strong><span>following</span></div></div>
+
+      <section className="privacy-settings-card"><div className="privacy-settings-heading"><span><FiShield/></span><div><strong>Privacy & safety</strong><small>Control profile discovery and blocked accounts.</small></div></div><label className="privacy-discoverability"><input type="checkbox" checked={privacy.discoverable} onChange={(event) => changeDiscoverability(event.target.checked)} disabled={privacyBusy}/><span><b>Let people find me</b><small>{privacy.discoverable ? "Your profile can appear when someone searches your name." : "Your profile is hidden from new-user search."}</small></span></label><div className="blocked-users-list"><strong><FiUserX/> Blocked people <span>{privacy.blocked.length}</span></strong>{privacy.blocked.length ? privacy.blocked.map((person) => <article key={person._id}><span>{person.fullName}</span><button type="button" onClick={() => unblock(person)}>Unblock</button></article>) : <small>You haven’t blocked anyone.</small>}</div><p>Blocking hides both profiles from search and prevents chat, calls, and follow requests between the two accounts. Reports are stored for project admin review.</p></section>
 
       {!isEditing ? (
         <div className="card bg-base-100 shadow-lg p-8">

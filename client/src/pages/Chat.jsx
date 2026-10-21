@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic, FiBookmark, FiCopy, FiX, FiUserPlus, FiUserCheck } from "react-icons/fi";
+import { FiSearch, FiPlus, FiSend, FiPaperclip, FiSmile, FiMoreVertical, FiPhone, FiVideo, FiMessageCircle, FiLogOut, FiPhoneOff, FiMic, FiMicOff, FiVideoOff, FiBookOpen, FiHeart, FiMusic, FiBookmark, FiCopy, FiX, FiUserPlus, FiUserCheck, FiCornerUpLeft, FiShield, FiMapPin } from "react-icons/fi";
 import { useAuth } from "../context/AuthContext";
 import api, { backendUrl, assetUrl } from "../config/api";
 import socketAPI from "../config/webSocket";
@@ -40,6 +40,9 @@ export default function Chat() {
   const [sending, setSending] = useState(false);
   const [memoryEnabled, setMemoryEnabled] = useState(false);
   const [savedMemories, setSavedMemories] = useState(new Set());
+  const [replyingTo, setReplyingTo] = useState(null);
+  const [showPinned, setShowPinned] = useState(false);
+  const [conversationMenu, setConversationMenu] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [mobileList, setMobileList] = useState(!location.state?.conversation && !location.state?.featureTab);
   const [activeTab, setActiveTab] = useState(location.state?.featureTab || "chats");
@@ -103,11 +106,12 @@ export default function Chat() {
 
   useEffect(() => {
     if (activeTab !== "chats" || mobileList || !selected?._id) return;
-    api.post(`/user/read-messages/${selected._id}`).catch(() => {});
+    api.post(`/user/read-messages/${selected._id}`).then(() => setContacts((people) => people.map((person) => String(person._id) === String(selected._id) ? { ...person, unreadCount: 0 } : person))).catch(() => {});
   }, [selected?._id, activeTab, mobileList]);
 
   useEffect(() => {
     if (!selected?._id) return undefined;
+    setReplyingTo(null); setShowPinned(false); setConversationMenu(false);
     let active = true;
     api.get(`/user/get-messages/${selected._id}`).then(({ data }) => { if (active) setMessages(data.data || []); })
       .catch(() => toast.error("Couldn't load this conversation."));
@@ -119,7 +123,9 @@ export default function Chat() {
           api.post(`/user/read-messages/${selected._id}`).catch(() => {});
         }
       }
-      setContacts((people) => [...people].sort((a, b) => (String(a._id) === String(message.senderId) ? -1 : 0) - (String(b._id) === String(message.senderId) ? -1 : 0)));
+      const fromOther = String(message.senderId) !== String(user?._id);
+      const isOpen = String(message.senderId) === String(selected._id) && activeChatVisibleRef.current;
+      setContacts((people) => people.map((person) => String(person._id) === String(fromOther ? message.senderId : message.receiverId) ? { ...person, lastMessage: { message: message.message, createdAt: message.createdAt }, unreadCount: isOpen ? 0 : (person.unreadCount || 0) + (fromOther ? 1 : 0) } : person).sort((a, b) => new Date(b.lastMessage?.createdAt || 0) - new Date(a.lastMessage?.createdAt || 0)));
     };
     socketAPI.on("receive", receive);
     return () => { active = false; socketAPI.off("receive", receive); };
@@ -134,6 +140,12 @@ export default function Chat() {
     };
     socketAPI.on("message:status", updateReceipt);
     return () => socketAPI.off("message:status", updateReceipt);
+  }, []);
+
+  useEffect(() => {
+    const updateMessage = (updated) => setMessages((current) => current.map((message) => String(message._id) === String(updated._id) ? { ...message, ...updated } : message));
+    socketAPI.on("message:update", updateMessage);
+    return () => socketAPI.off("message:update", updateMessage);
   }, []);
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); }, [messages]);
@@ -162,11 +174,12 @@ export default function Chat() {
     if (!draft.trim() || !selected || sending) return;
     setSending(true);
     try {
-      const { data } = await api.post("/user/send-message", { receiverID: selected._id, message: draft.trim() });
+      const { data } = await api.post("/user/send-message", { receiverID: selected._id, message: draft.trim(), ...(replyingTo ? { replyTo: replyingTo._id } : {}) });
       const saved = data.data;
       setMessages((current) => [...current, saved]);
       if (socketAPI.connected) socketAPI.emit("send", saved);
       setDraft("");
+      setReplyingTo(null);
     } catch (error) { toast.error(error.response?.data?.message || "Message couldn't be sent."); }
     finally { setSending(false); }
   };
@@ -177,10 +190,12 @@ export default function Chat() {
     if (!file || !selected) return;
     if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) return toast.error("Choose an image or video.");
     const form = new FormData(); form.append("media", file); form.append("receiverID", selected._id);
+    if (replyingTo) form.append("replyTo", replyingTo._id);
     try {
       const { data } = await api.post("/user/send-media", form);
       setMessages((current) => [...current, data.data]);
       if (socketAPI.connected) socketAPI.emit("send", data.data);
+      setReplyingTo(null);
     } catch (error) { toast.error(error.response?.data?.message || "Media couldn't be sent."); }
   };
   const rememberMessage = async (message) => {
@@ -189,6 +204,27 @@ export default function Chat() {
       setSavedMemories((current) => new Set(current).add(String(message._id)));
       toast.success("Saved to your private Mingo Memory.");
     } catch (error) { toast.error(error.response?.data?.message || "Couldn't save that memory."); }
+  };
+
+  const updateMessage = async (message, action, value) => {
+    try {
+      const { data } = await api.patch(`/user/messages/${message._id}/${action}`, value);
+      setMessages((current) => current.map((item) => String(item._id) === String(message._id) ? { ...item, ...data.data } : item));
+    } catch (error) { toast.error(error.response?.data?.message || "Couldn't update that message."); }
+  };
+
+  const blockSelected = async () => {
+    if (!selected || !window.confirm(`Block ${selected.fullName}? You will both disappear from search and can no longer message or call each other.`)) return;
+    try { await api.post(`/user/block/${selected._id}`); setContacts((current) => current.filter((person) => String(person._id) !== String(selected._id))); setSelected(null); setMessages([]); setConversationMenu(false); setMobileList(true); toast.success("This person is blocked. You can manage blocked people in your profile."); }
+    catch (error) { toast.error(error.response?.data?.message || "Couldn't block this person."); }
+  };
+
+  const reportSelected = async () => {
+    if (!selected) return;
+    const reason = window.prompt(`What should we know about ${selected.fullName}?`);
+    if (!reason?.trim()) return;
+    try { await api.post(`/user/report/${selected._id}`, { reason: reason.trim() }); setConversationMenu(false); toast.success("Report submitted. Thank you for helping keep Mingo safe."); }
+    catch (error) { toast.error(error.response?.data?.message || "Couldn't submit the report."); }
   };
 
   const logout = () => { sessionStorage.removeItem("AppUser"); setUser(null); setIsLogin(false); navigate("/login", { replace: true }); };
@@ -228,6 +264,7 @@ export default function Chat() {
         return <div className="person-row-wrap" key={person._id}><button className={`person-row ${active ? "person-active" : ""}`} onClick={() => openContact(person)}>
           <div className="avatar person-avatar" style={{ "--avatar-color": palette[index % palette.length] }}>{person.avatar ? <img src={assetUrl(person.avatar)} alt="" /> : initials(person.fullName)}</div>
           <div className="person-copy"><div className="person-name-line"><strong>{person.fullName}</strong><time>{stamp(last?.createdAt)}</time></div><div className="person-preview">{last?.message || "Say hello and start a conversation ✨"}</div></div>
+          {person.unreadCount > 0 && <span className="unread-count" aria-label={`${person.unreadCount} unread messages`}>{person.unreadCount > 99 ? "99+" : person.unreadCount}</span>}
           <span className={`person-last-seen ${person.online ? "presence-online" : ""}`}>{presenceText(person)}</span>
           {person.online && <i className="person-online" />}
         </button><button type="button" className={`person-follow ${person.connected || person.following || person.followRequested ? "is-following" : ""}`} disabled={person.connected} title={person.connected ? "Connected — you can chat" : person.following ? "Unfollow" : person.followRequested ? "Cancel follow request" : "Send follow request"} aria-label={`${person.connected ? "Connected to" : person.following ? "Unfollow" : person.followRequested ? "Cancel request to" : "Request to follow"} ${person.fullName}`} onClick={() => toggleFollow(person)}>{person.connected || person.following || person.followRequested ? <FiUserCheck/> : <FiUserPlus/>}<span>{person.connected ? "Friends" : person.following ? "Following" : person.followRequested ? "Requested" : "Follow"}</span></button></div>;
@@ -239,23 +276,29 @@ export default function Chat() {
 
     <section className={`conversation-panel ${mobileList ? "mobile-hidden" : ""}`}>
       {activeTab !== "chats" ? <><button className="feature-mobile-back" onClick={backToPeople}>‹ <span>Back to Mingo</span></button><FeatureHub tab={activeTab} user={user} contacts={contacts} selected={selected}/></> : selected ? <>
-        <header className="conversation-header"><button className="back-button" onClick={backToPeople}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{selected.avatar ? <img src={assetUrl(selected.avatar)} alt=""/> : initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span>{selected.online ? <><i className="online-dot" /> online</> : presenceText(selected)}</span></div><div className="header-actions"><button className="icon-button" title="Voice call" disabled={!!call} onClick={() => startCall(selected, "audio")}><FiPhone /></button><button className="icon-button" title="Video call" disabled={!!call} onClick={() => startCall(selected, "video")}><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options"><FiMoreVertical /></button></div></header>
+        <header className="conversation-header"><button className="back-button" onClick={backToPeople}>‹</button><div className="avatar header-avatar" style={{ "--avatar-color": palette[Math.max(0, contacts.indexOf(selected)) % palette.length] }}>{selected.avatar ? <img src={assetUrl(selected.avatar)} alt=""/> : initials(selected.fullName)}</div><div className="header-person"><strong>{selected.fullName}</strong><span>{selected.online ? <><i className="online-dot" /> online</> : presenceText(selected)}</span></div><div className="header-actions"><button className="icon-button" title="Voice call" disabled={!!call} onClick={() => startCall(selected, "audio")}><FiPhone /></button><button className="icon-button" title="Video call" disabled={!!call} onClick={() => startCall(selected, "video")}><FiVideo /></button><span className="header-divider" /><button className="icon-button" title="Conversation options" onClick={() => setConversationMenu((open) => !open)}><FiMoreVertical /></button></div>{conversationMenu && <div className="conversation-options"><button onClick={() => { setShowPinned((open) => !open); setConversationMenu(false); }}><FiMapPin/> {showPinned ? "Hide pinned messages" : "Show pinned messages"}</button><button onClick={reportSelected}><FiShield/> Report person</button><button className="danger-option" onClick={blockSelected}>Block person</button></div>}</header>
         <div className="conversation-scroll" ref={scrollRef}>
+          {showPinned && <section className="pinned-messages-panel"><strong><FiMapPin/> Pinned in this chat</strong>{messages.filter((message) => message.pinnedBy?.some((id) => String(id?._id || id) === String(user?._id))).map((message) => <p key={message._id}>{message.message || (message.mediaType?.startsWith("image") ? "Photo" : "Video")}</p>)}{!messages.some((message) => message.pinnedBy?.some((id) => String(id?._id || id) === String(user?._id))) && <small>You haven’t pinned a message yet.</small>}</section>}
           <div className="chat-date"><span /> <small>YOUR LITTLE CORNER OF THE INTERNET</small> <span /></div>
           <div className="welcome-card"><div className="welcome-sparkle">✳</div><div className="welcome-title">A good day to say hi.</div><p>This is the beginning of your story with {selected.fullName.split(" ")[0]}.</p><div className="welcome-reaction">♡ &nbsp; make it a lovely one</div></div>
           {messages.map((message, index) => {
             const own = String(message.senderId?._id || message.senderId) === String(user?._id);
             const mediaUrl = message.mediaUrl ? `${backendUrl}${message.mediaUrl}` : "";
+            const myReaction = message.reactions?.find((item) => String(item.userId?._id || item.userId) === String(user?._id));
+            const replyText = message.replyTo?.message || (message.replyTo?.mediaType ? "Shared media" : "");
             return <div className={`message-line ${own ? "message-own" : "message-theirs"}`} key={message._id || `${message.createdAt}-${index}`}><div className={`message-bubble ${own ? "bubble-own" : "bubble-theirs"}`}>
+              {replyText && <div className="reply-preview"><FiCornerUpLeft/><span>{replyText}</span></div>}
               {message.mediaType?.startsWith("image") && <a href={mediaUrl} target="_blank" rel="noreferrer"><img className="message-image" src={mediaUrl} alt={message.fileName || "Shared photo"} /></a>}
               {message.mediaType?.startsWith("video") && <video className="message-video" src={mediaUrl} controls />}
               {message.message && <div>{message.message}</div>}
+              {message.reactions?.length > 0 && <div className="message-reactions">{[...new Set(message.reactions.map((item) => item.emoji))].map((emoji) => <button key={emoji} type="button" className={myReaction?.emoji === emoji ? "mine" : ""} onClick={() => updateMessage(message, "reaction", { emoji })}>{emoji} {message.reactions.filter((item) => item.emoji === emoji).length}</button>)}</div>}
+              <div className="message-actions"><button type="button" title="Reply" onClick={() => setReplyingTo(message)}><FiCornerUpLeft/></button><button type="button" title={myReaction?.emoji ? "Remove or change reaction" : "React with heart"} onClick={() => updateMessage(message, "reaction", { emoji: "❤️" })}><FiHeart/></button><button type="button" title={message.pinnedBy?.some((id) => String(id?._id || id) === String(user?._id)) ? "Unpin for me" : "Pin for me"} onClick={() => updateMessage(message, "pin", { pinned: !message.pinnedBy?.some((id) => String(id?._id || id) === String(user?._id)) })}><FiMapPin/></button></div>
               {own && message.message && memoryEnabled && <button type="button" className={`remember-message ${savedMemories.has(String(message._id)) ? "remembered" : ""}`} onClick={() => !savedMemories.has(String(message._id)) && rememberMessage(message)} title={savedMemories.has(String(message._id)) ? "Saved to your private memory" : "Save this message to your private Mingo Memory"}><FiBookmark/>{savedMemories.has(String(message._id)) ? "Saved" : "Remember"}</button>}
               <time>{stamp(message.createdAt || message.updatedAt)} {own && <span className={`read-ticks ${message.readAt ? "is-read" : message.deliveredAt ? "is-delivered" : "is-sent"}`} aria-label={message.readAt ? "Read" : message.deliveredAt ? "Delivered" : "Sent"} title={message.readAt ? "Seen" : message.deliveredAt ? "Delivered" : "Sent"}>{message.deliveredAt || message.readAt ? "✓✓" : "✓"}</span>}</time>
             </div></div>;
           })}
         </div>
-        <div className="composer-wrap"><div className="composer-hint"><span>♡</span> Tell them something nice today.</div><form className="composer" onSubmit={sendMessage}><button className="composer-tool" type="button" onClick={() => fileRef.current?.click()} title="Share photo or video"><FiPaperclip /></button><input ref={fileRef} type="file" accept="image/*,video/*" hidden onChange={sendMedia} /><input className="message-input" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={`Message ${selected.fullName.split(" ")[0]}...`} /><button className="composer-tool emoji-button" type="button" title="A little joy" onClick={() => setDraft((text) => `${text}♡`)}><FiSmile /></button><button className="send-button" disabled={!draft.trim() || sending} type="submit"><FiSend /><span>Send</span></button></form><div className="composer-footnote">Press <kbd>Enter</kbd> to send <span>·</span> Messages are just between you two</div></div>
+        <div className="composer-wrap">{replyingTo && <div className="replying-banner"><FiCornerUpLeft/><span>Replying to: {replyingTo.message || (replyingTo.mediaType ? "shared media" : "message")}</span><button type="button" onClick={() => setReplyingTo(null)} aria-label="Cancel reply"><FiX/></button></div>}<div className="composer-hint"><span>♡</span> Tell them something nice today.</div><form className="composer" onSubmit={sendMessage}><button className="composer-tool" type="button" onClick={() => fileRef.current?.click()} title="Share photo or video"><FiPaperclip /></button><input ref={fileRef} type="file" accept="image/*,video/*" hidden onChange={sendMedia} /><input className="message-input" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={`Message ${selected.fullName.split(" ")[0]}...`} /><button className="composer-tool emoji-button" type="button" title="A little joy" onClick={() => setDraft((text) => `${text}♡`)}><FiSmile /></button><button className="send-button" disabled={!draft.trim() || sending} type="submit"><FiSend /><span>Send</span></button></form><div className="composer-footnote">Press <kbd>Enter</kbd> to send <span>·</span> Messages are just between you two</div></div>
       </> : <div className="empty-conversation"><div className="empty-heart">♡</div><h2>Your people, your place.</h2><p>Pick a conversation on the left and let the good chats begin.</p><div className="empty-badge"><FiMessageCircle /> a little closer, always</div></div>}
     </section>
     {incomingCall && <div className="call-backdrop"><section className="call-dialog" role="dialog" aria-modal="true" aria-label="Incoming call"><div className="call-dialog-mark">{incomingCall.callType === "video" ? <FiVideo /> : <FiPhone />}</div><span className="call-kicker">INCOMING {incomingCall.callType === "video" ? "VIDEO" : "VOICE"} CALL</span><h2>{incomingCall.peerName}</h2><p>is calling you</p><div className="call-dialog-actions"><button className="call-end-button" onClick={declineCall} aria-label="Decline call"><FiPhoneOff /></button><button className="call-answer-button" onClick={acceptCall} aria-label="Answer call"><FiPhone /></button></div><small>Make sure your microphone or camera permission is allowed.</small></section></div>}

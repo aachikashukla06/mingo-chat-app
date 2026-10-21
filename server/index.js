@@ -34,12 +34,18 @@ const userSchema = new mongoose.Schema({
   mobileNumber: String, password: { type: String, required: true }, avatar: String, lastSeen: Date,
   following: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
   memoryEnabled: { type: Boolean, default: false },
+  discoverable: { type: Boolean, default: true },
+  blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
 }, { timestamps: true });
+const reportSchema = new mongoose.Schema({ reporterId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true }, reportedUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, reason: { type: String, required: true, maxlength: 500 }, status: { type: String, default: "open" } }, { timestamps: true });
 const messageSchema = new mongoose.Schema({
   senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   receiverId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   message: { type: String, default: "" }, mediaUrl: String, mediaType: String, fileName: String,
   deliveredAt: Date, readAt: Date,
+  replyTo: { type: mongoose.Schema.Types.ObjectId, ref: "Message" },
+  reactions: [{ userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, emoji: { type: String, maxlength: 8 } }],
+  pinnedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
 }, { timestamps: true });
 messageSchema.index({ senderId: 1, receiverId: 1, createdAt: 1 });
 const storySchema = new mongoose.Schema({
@@ -76,6 +82,7 @@ const StudyNote = mongoose.models.StudyNote || mongoose.model("StudyNote", study
 const MemoryItem = mongoose.models.MemoryItem || mongoose.model("MemoryItem", memorySchema);
 const FollowRequest = mongoose.models.FollowRequest || mongoose.model("FollowRequest", followRequestSchema);
 const Notification = mongoose.models.Notification || mongoose.model("Notification", notificationSchema);
+const UserReport = mongoose.models.UserReport || mongoose.model("UserReport", reportSchema);
 const ListeningRoom = mongoose.models.ListeningRoom || mongoose.model("ListeningRoom", listeningRoomSchema);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)) });
 const mediaBucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "media" });
@@ -117,11 +124,18 @@ const leavePresence = (socket, userId = socket.data.userId) => {
 };
 
 const publicUser = (user) => ({ _id: user._id, fullName: user.fullName, email: user.email, avatar: user.avatar });
-const areConnected = async (firstId, secondId) => Boolean(await FollowRequest.exists({
-  status: "accepted",
-  $or: [{ from: firstId, to: secondId }, { from: secondId, to: firstId }],
-}) || await User.exists({ _id: firstId, following: secondId }) || await User.exists({ _id: secondId, following: firstId }));
+const areConnected = async (firstId, secondId) => {
+  const [blocked, connected] = await Promise.all([
+    User.exists({ $or: [{ _id: firstId, blockedUsers: secondId }, { _id: secondId, blockedUsers: firstId }] }),
+    FollowRequest.exists({ status: "accepted", $or: [{ from: firstId, to: secondId }, { from: secondId, to: firstId }] }).then((accepted) => accepted || User.exists({ _id: firstId, following: secondId }) || User.exists({ _id: secondId, following: firstId })),
+  ]);
+  return Boolean(connected && !blocked);
+};
 const requireConnection = async (firstId, secondId) => {
+  const [first, second] = await Promise.all([User.findById(firstId).select("blockedUsers").lean(), User.findById(secondId).select("blockedUsers").lean()]);
+  if (first?.blockedUsers?.some((id) => String(id) === String(secondId)) || second?.blockedUsers?.some((id) => String(id) === String(firstId))) {
+    const error = new Error("This conversation is unavailable."); error.status = 403; throw error;
+  }
   if (String(firstId) === String(secondId) || !await areConnected(firstId, secondId)) {
     const error = new Error("You can chat or call only after the follow request is accepted.");
     error.status = 403;
@@ -257,6 +271,7 @@ app.get("/user/avatar/:avatarId", asyncRoute(async (req, res) => {
 app.post("/user/follow/:friendId", requireAuth, asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.friendId) || String(req.params.friendId) === String(req.user._id)) return fail(res, 400, "Choose another Mingo member.");
   const recipient = await User.findById(req.params.friendId).select("fullName"); if (!recipient) return fail(res, 404, "Person not found.");
+  if (await User.exists({ $or: [{ _id: req.user._id, blockedUsers: recipient._id }, { _id: recipient._id, blockedUsers: req.user._id }] })) return fail(res, 403, "This person is unavailable.");
   if (req.user.following.some((id) => String(id) === String(recipient._id))) return res.json({ success: true, data: { following: true, requested: false } });
   let request = await FollowRequest.findOne({ from: req.user._id, to: recipient._id });
   if (request?.status === "accepted") return res.json({ success: true, data: { following: false, requested: false, connected: true } });
@@ -291,6 +306,40 @@ app.patch("/user/follow-requests/:requestId", requireAuth, asyncRoute(async (req
   await Notification.updateMany({ userId: req.user._id, type: "follow_request", "meta.requestId": String(request._id), readAt: { $exists: false } }, { $set: { readAt: new Date() } });
   res.json({ success: true, data: { accepted: req.body.action === "accept" } });
 }));
+app.get("/user/privacy", requireAuth, asyncRoute(async (req, res) => {
+  const blocked = await User.find({ _id: { $in: req.user.blockedUsers || [] } }).select("fullName avatar").lean();
+  res.json({ success: true, data: { discoverable: req.user.discoverable !== false, blocked } });
+}));
+app.patch("/user/privacy", requireAuth, asyncRoute(async (req, res) => {
+  if (typeof req.body.discoverable !== "boolean") return fail(res, 400, "Choose whether people can find your profile.");
+  req.user.discoverable = req.body.discoverable; await req.user.save();
+  res.json({ success: true, data: { discoverable: req.user.discoverable } });
+}));
+app.post("/user/block/:userId", requireAuth, asyncRoute(async (req, res) => {
+  const { userId } = req.params;
+  if (!mongoose.isValidObjectId(userId) || String(userId) === String(req.user._id)) return fail(res, 400, "Choose a valid person to block.");
+  if (!await User.exists({ _id: userId })) return fail(res, 404, "Person not found.");
+  await User.updateOne({ _id: req.user._id }, { $addToSet: { blockedUsers: userId } });
+  await Promise.all([
+    User.updateOne({ _id: req.user._id }, { $pull: { following: userId } }),
+    User.updateOne({ _id: userId }, { $pull: { following: req.user._id } }),
+    FollowRequest.deleteMany({ $or: [{ from: req.user._id, to: userId }, { from: userId, to: req.user._id }] }),
+  ]);
+  io.to(String(userId)).emit("privacy:blocked", { userId: String(req.user._id) });
+  res.json({ success: true, data: { blocked: true } });
+}));
+app.delete("/user/block/:userId", requireAuth, asyncRoute(async (req, res) => {
+  await User.updateOne({ _id: req.user._id }, { $pull: { blockedUsers: req.params.userId } });
+  res.json({ success: true, data: { blocked: false } });
+}));
+app.post("/user/report/:userId", requireAuth, asyncRoute(async (req, res) => {
+  const reason = String(req.body.reason || "").trim().slice(0, 500);
+  if (!mongoose.isValidObjectId(req.params.userId) || String(req.params.userId) === String(req.user._id)) return fail(res, 400, "Choose a valid person to report.");
+  if (!reason) return fail(res, 400, "Please describe the concern.");
+  if (!await User.exists({ _id: req.params.userId })) return fail(res, 404, "Person not found.");
+  await UserReport.create({ reporterId: req.user._id, reportedUserId: req.params.userId, reason });
+  res.status(201).json({ success: true, message: "Report submitted. Thank you for helping keep Mingo safe." });
+}));
 app.get("/notifications", requireAuth, asyncRoute(async (req, res) => {
   const items = await Notification.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(40).populate("actorId", "fullName avatar").lean();
   res.json({ success: true, data: items.map(({ actorId, ...item }) => ({ ...item, actor: actorId })) });
@@ -311,12 +360,21 @@ app.get("/user/allusers", requireAuth, asyncRoute(async (req, res) => {
   (req.user.following || []).forEach((id) => friendIds.add(String(id)));
   const incomingLegacy = await User.find({ following: req.user._id }).select("_id").lean(); incomingLegacy.forEach((item) => friendIds.add(String(item._id)));
   friendIds.delete(String(req.user._id));
-  const [allUsers, requests] = await Promise.all([User.find({ _id: { $in: [...friendIds] } }).select("fullName email avatar lastSeen following").lean(), FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean()]);
+  const blockIds = new Set((req.user.blockedUsers || []).map(String));
+  (await User.find({ blockedUsers: req.user._id }).select("_id").lean()).forEach((user) => blockIds.add(String(user._id)));
+  for (const id of blockIds) friendIds.delete(id);
+  const [allUsers, requests, recentMessages] = await Promise.all([User.find({ _id: { $in: [...friendIds] } }).select("fullName email avatar lastSeen following").lean(), FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean(), Message.find({ $or: [{ senderId: req.user._id, receiverId: { $in: [...friendIds] } }, { receiverId: req.user._id, senderId: { $in: [...friendIds] } }] }).sort({ createdAt: -1 }).select("senderId receiverId message createdAt readAt").lean()]);
+  const latestByPerson = new Map(); const unreadByPerson = new Map();
+  for (const message of recentMessages) {
+    const other = String(message.senderId) === String(req.user._id) ? String(message.receiverId) : String(message.senderId);
+    if (!latestByPerson.has(other)) latestByPerson.set(other, message);
+    if (String(message.receiverId) === String(req.user._id) && !message.readAt) unreadByPerson.set(other, (unreadByPerson.get(other) || 0) + 1);
+  }
   const followersById = new Map(followerCounts.map((item) => [String(item._id), item.count])); const requested = new Set(requests.map((item) => String(item.to)));
   const myFollowing = new Set((req.user.following || []).map(String));
   const ordered = allUsers
     .filter((person) => String(person._id) !== String(req.user._id))
-    .map((person) => ({ ...person, connected: true, following: myFollowing.has(String(person._id)), followRequested: requested.has(String(person._id)), followersCount: followersById.get(String(person._id)) || 0, followingCount: person.following?.length || 0, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: null }))
+    .map((person) => { const last = latestByPerson.get(String(person._id)); return { ...person, connected: true, following: myFollowing.has(String(person._id)), followRequested: requested.has(String(person._id)), followersCount: followersById.get(String(person._id)) || 0, followingCount: person.following?.length || 0, online: (onlineSockets.get(String(person._id)) || 0) > 0, lastSeen: (onlineSockets.get(String(person._id)) || 0) > 0 ? null : person.lastSeen, lastMessage: last ? { message: last.message, createdAt: last.createdAt } : null, unreadCount: unreadByPerson.get(String(person._id)) || 0 }; })
     .sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
   res.json({ success: true, data: ordered });
 }));
@@ -325,7 +383,7 @@ app.get("/user/search", requireAuth, asyncRoute(async (req, res) => {
   if (query.length < 2) return res.json({ success: true, data: [] });
   const safeQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const [people, outgoing, incoming, accepted] = await Promise.all([
-    User.find({ _id: { $ne: req.user._id }, fullName: { $regex: safeQuery, $options: "i" } }).select("fullName avatar following").limit(16).lean(),
+    User.find({ _id: { $ne: req.user._id }, discoverable: { $ne: false }, blockedUsers: { $ne: req.user._id }, fullName: { $regex: safeQuery, $options: "i" } }).select("fullName avatar following").limit(16).lean(),
     FollowRequest.find({ from: req.user._id, status: "pending" }).select("to").lean(),
     FollowRequest.find({ to: req.user._id, status: "pending" }).select("from").lean(),
     FollowRequest.find({ status: "accepted", $or: [{ from: req.user._id }, { to: req.user._id }] }).select("from to").lean(),
@@ -333,33 +391,63 @@ app.get("/user/search", requireAuth, asyncRoute(async (req, res) => {
   const outgoingIds = new Set(outgoing.map((item) => String(item.to)));
   const incomingIds = new Set(incoming.map((item) => String(item.from)));
   const acceptedIds = new Set(accepted.map((item) => String(item.from) === String(req.user._id) ? String(item.to) : String(item.from)));
-  res.json({ success: true, data: people.filter((person) => !acceptedIds.has(String(person._id))).map((person) => ({ _id: person._id, fullName: person.fullName, avatar: person.avatar, followRequested: outgoingIds.has(String(person._id)), requestReceived: incomingIds.has(String(person._id)), followersCount: person.following?.length || 0 })) });
+  const hiddenIds = new Set((req.user.blockedUsers || []).map(String));
+  (await User.find({ blockedUsers: req.user._id }).select("_id").lean()).forEach((user) => hiddenIds.add(String(user._id)));
+  res.json({ success: true, data: people.filter((person) => !acceptedIds.has(String(person._id)) && !hiddenIds.has(String(person._id))).map((person) => ({ _id: person._id, fullName: person.fullName, avatar: person.avatar, followRequested: outgoingIds.has(String(person._id)), requestReceived: incomingIds.has(String(person._id)), followersCount: person.following?.length || 0 })) });
 }));
 app.get("/user/get-messages/:friendId", requireAuth, asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.friendId)) return fail(res, 400, "Invalid conversation.");
   const friend = await User.exists({ _id: req.params.friendId }); if (!friend) return fail(res, 404, "Person not found.");
   await requireConnection(req.user._id, req.params.friendId);
-  const messages = await Message.find({ $or: [{ senderId: req.user._id, receiverId: req.params.friendId }, { senderId: req.params.friendId, receiverId: req.user._id }] }).sort({ createdAt: 1 }).lean();
+  const messages = await Message.find({ $or: [{ senderId: req.user._id, receiverId: req.params.friendId }, { senderId: req.params.friendId, receiverId: req.user._id }] }).sort({ createdAt: 1 }).populate("replyTo", "message senderId mediaType").lean();
   res.json({ success: true, data: messages });
 }));
 app.post("/user/send-message", requireAuth, asyncRoute(async (req, res) => {
-  const { receiverID, message } = req.body;
+  const { receiverID, message, replyTo } = req.body;
   if (!mongoose.isValidObjectId(receiverID) || !message?.trim()) return fail(res, 400, "Choose a person and write a message first.");
   if (String(receiverID) === String(req.user._id)) return fail(res, 400, "You can’t message yourself.");
   if (!await User.exists({ _id: receiverID })) return fail(res, 404, "Person not found.");
   await requireConnection(req.user._id, receiverID);
-  const saved = await Message.create({ senderId: req.user._id, receiverId: receiverID, message: message.trim() });
+  if (replyTo && !await Message.exists({ _id: replyTo, $or: [{ senderId: req.user._id, receiverId: receiverID }, { senderId: receiverID, receiverId: req.user._id }] })) return fail(res, 400, "Choose a message from this conversation to reply to.");
+  const saved = await Message.create({ senderId: req.user._id, receiverId: receiverID, message: message.trim(), ...(replyTo ? { replyTo } : {}) });
   await createNotification({ userId: receiverID, actorId: req.user._id, type: "message", text: `${req.user.fullName} sent you a message.`, meta: { messageId: String(saved._id) } }).catch((error) => console.error("Message notification failed", error.message));
   res.status(201).json({ success: true, data: saved });
+}));
+app.patch("/user/messages/:messageId/reaction", requireAuth, asyncRoute(async (req, res) => {
+  const emoji = String(req.body.emoji || "");
+  if (!mongoose.isValidObjectId(req.params.messageId) || !["❤️", "😂", "👍", "😮", "😢"].includes(emoji)) return fail(res, 400, "Choose a valid reaction.");
+  const message = await Message.findOne({ _id: req.params.messageId, $or: [{ senderId: req.user._id }, { receiverId: req.user._id }] });
+  if (!message) return fail(res, 404, "Message not found.");
+  const otherId = String(message.senderId) === String(req.user._id) ? message.receiverId : message.senderId;
+  await requireConnection(req.user._id, otherId);
+  const existing = message.reactions.find((reaction) => String(reaction.userId) === String(req.user._id));
+  if (existing?.emoji === emoji) message.reactions = message.reactions.filter((reaction) => String(reaction.userId) !== String(req.user._id));
+  else if (existing) existing.emoji = emoji;
+  else message.reactions.push({ userId: req.user._id, emoji });
+  await message.save();
+  const payload = message.toObject(); io.to(String(message.senderId)).emit("message:update", payload); io.to(String(message.receiverId)).emit("message:update", payload);
+  res.json({ success: true, data: payload });
+}));
+app.patch("/user/messages/:messageId/pin", requireAuth, asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.messageId) || typeof req.body.pinned !== "boolean") return fail(res, 400, "Choose whether to pin this message.");
+  const message = await Message.findOne({ _id: req.params.messageId, $or: [{ senderId: req.user._id }, { receiverId: req.user._id }] });
+  if (!message) return fail(res, 404, "Message not found.");
+  const otherId = String(message.senderId) === String(req.user._id) ? message.receiverId : message.senderId;
+  await requireConnection(req.user._id, otherId);
+  if (req.body.pinned) message.pinnedBy.addToSet(req.user._id); else message.pinnedBy.pull(req.user._id);
+  await message.save();
+  const payload = message.toObject(); io.to(String(message.senderId)).emit("message:update", payload); io.to(String(message.receiverId)).emit("message:update", payload);
+  res.json({ success: true, data: payload });
 }));
 app.post("/user/send-media", requireAuth, upload.single("media"), asyncRoute(async (req, res) => {
   if (!req.file) return fail(res, 400, "Choose an image or video under 50 MB.");
   if (!mongoose.isValidObjectId(req.body.receiverID) || !await User.exists({ _id: req.body.receiverID })) return fail(res, 400, "Choose a valid person to share with.");
   await requireConnection(req.user._id, req.body.receiverID);
+  if (req.body.replyTo && !await Message.exists({ _id: req.body.replyTo, $or: [{ senderId: req.user._id, receiverId: req.body.receiverID }, { senderId: req.body.receiverID, receiverId: req.user._id }] })) return fail(res, 400, "Choose a message from this conversation to reply to.");
   const mediaId = new mongoose.Types.ObjectId();
   const mediaUpload = mediaBucket().openUploadStreamWithId(mediaId, req.file.originalname, { contentType: req.file.mimetype });
   await pipeline(Readable.from(req.file.buffer), mediaUpload);
-  const saved = await Message.create({ senderId: req.user._id, receiverId: req.body.receiverID, message: req.body.caption?.trim() || "", mediaUrl: `/user/media/${mediaId}`, mediaType: req.file.mimetype, fileName: req.file.originalname });
+  const saved = await Message.create({ senderId: req.user._id, receiverId: req.body.receiverID, message: req.body.caption?.trim() || "", ...(req.body.replyTo ? { replyTo: req.body.replyTo } : {}), mediaUrl: `/user/media/${mediaId}`, mediaType: req.file.mimetype, fileName: req.file.originalname });
   await createNotification({ userId: req.body.receiverID, actorId: req.user._id, type: "message", text: `${req.user.fullName} shared a photo or video with you.`, meta: { messageId: String(saved._id) } }).catch((error) => console.error("Media notification failed", error.message));
   res.status(201).json({ success: true, data: saved });
 }));
@@ -548,6 +636,23 @@ app.post("/study/ask", requireAuth, asyncRoute(async (req, res) => {
   }
   const answer = payload.output?.flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("\n").trim();
   res.json({ success: true, data: { answer: answer || "I couldn't form an answer just now. Try asking another way." } });
+}));
+app.post("/study/quiz", requireAuth, asyncRoute(async (req, res) => {
+  if (!process.env.OPENAI_API_KEY) return fail(res, 503, "Study AI is not connected yet. Add OPENAI_API_KEY in Render environment variables.");
+  if (!mongoose.isValidObjectId(req.body.noteId)) return fail(res, 400, "Choose one of your saved notes first.");
+  const note = await StudyNote.findOne({ _id: req.body.noteId, userId: req.user._id }).lean();
+  if (!note) return fail(res, 404, "That private study note was not found.");
+  let result;
+  try {
+    result = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-4.1-mini", instructions: "Create exactly five multiple choice revision questions based only on the student's note. Return a JSON object with a questions array. Each question has question (string), options (array of exactly four strings), answerIndex (integer 0-3), and explanation (string). Avoid trick questions and make distractors plausible. Do not include any text outside JSON.", input: `Note title: ${note.title}\n\nNote content:\n${note.text}`, text: { format: { type: "json_object" } }, max_output_tokens: 1000 }) });
+  } catch (error) { console.error("Study quiz request failed", error.message); return fail(res, 502, "Could not connect to the quiz service. Try again shortly."); }
+  const payload = await result.json().catch(() => ({}));
+  if (!result.ok) { console.error("Study quiz generation failed", payload.error?.message || result.status); return fail(res, result.status === 401 || result.status === 429 ? 503 : 502, "Quiz generation is unavailable. Check the AI key and API credits, then try again."); }
+  const raw = payload.output?.flatMap((item) => item.content || []).filter((item) => item.type === "output_text").map((item) => item.text).join("\n").trim();
+  let questions;
+  try { questions = JSON.parse(raw || "{}").questions; } catch { questions = null; }
+  if (!Array.isArray(questions) || questions.length !== 5 || questions.some((item) => typeof item.question !== "string" || !Array.isArray(item.options) || item.options.length !== 4 || !Number.isInteger(item.answerIndex) || item.answerIndex < 0 || item.answerIndex > 3)) return fail(res, 502, "The quiz could not be formatted. Try generating it once more.");
+  res.json({ success: true, data: { noteId: String(note._id), noteTitle: note.title, questions } });
 }));
 app.get("/study/status", requireAuth, (_req, res) => res.json({ success: true, data: { enabled: Boolean(process.env.OPENAI_API_KEY) } }));
 
