@@ -1,12 +1,25 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="aura">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>client</title>
+    <meta name="theme-color" content="#171326" />
+    <meta name="description" content="Mingo — your colorful little corner for chats, study, stories, and music." />
+    <title>Mingo — a little closer, always</title>
+    <script>
+      try {
+        const saved = localStorage.getItem("mingoTheme");
+        if (saved) document.documentElement.dataset.theme = saved;
+      } catch { /* Use the default theme when storage is unavailable. */ }
+    </script>
   </head>
   <body>
+    <div id="app-boot-splash" aria-label="Loading Mingo">
+      <div class="boot-orbit"><span>m</span><i>✦</i></div>
+      <strong>mingo</strong><small>a little closer, always</small>
+      <div class="boot-progress"><i></i></div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

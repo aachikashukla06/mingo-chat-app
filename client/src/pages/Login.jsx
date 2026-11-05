@@ -89,7 +89,7 @@ const Login = () => {
                   disabled={loading}
                   className="btn btn-primary flex-1"
                 >
-                  {loading ? "Logging in..." : "Login"}
+                  {loading ? <><i className="button-spinner"/> Logging in…</> : "Login"}
                 </button>
               </div>
             </form>

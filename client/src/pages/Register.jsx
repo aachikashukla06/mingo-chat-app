@@ -195,7 +195,7 @@ const Register = () => {
                   disabled={isLoading}
                   className="btn btn-primary flex-1"
                 >
-                  {isLoading ? "Submitting..." : "Register"}
+                  {isLoading ? <><i className="button-spinner"/> Creating your space…</> : "Register"}
                 </button>
               </div>
             </form>

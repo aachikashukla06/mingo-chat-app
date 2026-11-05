@@ -258,7 +258,7 @@ export default function Chat() {
       <button className="profile-strip" onClick={() => navigate("/dashboard")}><div className="avatar avatar-self">{user?.avatar ? <img src={assetUrl(user.avatar)} alt=""/> : initials(user?.fullName)}</div><div className="profile-copy"><strong>{user?.fullName || "Your profile"}</strong><span><i className="online-dot" /> Your space, your people</span></div><span className="profile-open-hint">Profile ↗</span></button>
       <div className="list-heading"><div><span className="eyebrow">YOUR CIRCLE</span><h1>Messages <span>{contacts.length}</span></h1></div><button className="new-chat" onClick={() => setInviteOpen(true)} title="Invite your person"><FiPlus /></button></div>
       <label className="search-box"><FiSearch /><input className="search-input" placeholder="Search friends or find someone new…" value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>⌘ K</kbd></label>
-      <div className="chat-list">{loading ? <div className="list-empty">Finding your people…</div> : visibleContacts.length ? visibleContacts.map((person, index) => {
+      <div className="chat-list">{loading ? <div className="contact-skeleton-list" aria-label="Loading your chats">{[0, 1, 2].map((item) => <div className="contact-skeleton" key={item}><i/><span><b/><small/></span></div>)}</div> : visibleContacts.length ? visibleContacts.map((person, index) => {
         const active = String(selected?._id) === String(person._id);
         const last = person.lastMessage;
         return <div className="person-row-wrap" key={person._id}><button className={`person-row ${active ? "person-active" : ""}`} onClick={() => openContact(person)}>

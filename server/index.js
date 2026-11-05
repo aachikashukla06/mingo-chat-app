@@ -169,7 +169,12 @@ const issueSession = (res, user) => {
   res.cookie(sessionCookieName, tokenFor(user), { ...cookieOptions, maxAge: 30 * 24 * 60 * 60 * 1000 });
 };
 
-app.get("/api/health", (_req, res) => res.json({ name: "Mingo API", status: "ok" }));
+app.get("/api/health", (_req, res) => res.json({ name: "Mingo API", status: mongoose.connection.readyState === 1 ? "ok" : "warming", database: mongoose.connection.readyState === 1 ? "ready" : "connecting" }));
+app.use((req, res, next) => {
+  const isApi = /^\/(?:auth|user|notifications|stories|memory|study|music|youtube|music-rooms)(?:\/|$)/.test(req.path);
+  if (isApi && mongoose.connection.readyState !== 1) return res.status(503).json({ success: false, code: "DATABASE_WAKING", message: "Mingo is waking up. Retrying your request…" });
+  next();
+});
 app.post("/music-rooms", requireAuth, asyncRoute(async (req, res) => {
   const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
   for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -660,9 +665,10 @@ app.get("/study/status", requireAuth, (_req, res) => res.json({ success: true, d
 // API requests, Socket.IO, and the login cookie on one public address.
 const clientDist = path.resolve(__dirname, "../client/dist");
 if (process.env.NODE_ENV === "production") {
-  app.use(express.static(clientDist));
+  app.use(express.static(clientDist, { immutable: true, maxAge: "1y", setHeaders: (res, filePath) => { if (path.basename(filePath) === "index.html") res.setHeader("Cache-Control", "no-cache"); } }));
   app.use((req, res, next) => {
     if (req.method === "GET" && req.accepts("html") && fs.existsSync(path.join(clientDist, "index.html"))) {
+      res.setHeader("Cache-Control", "no-cache");
       return res.sendFile(path.join(clientDist, "index.html"));
     }
     next();
@@ -790,4 +796,22 @@ io.on("connection", (socket) => {
 app.use((error, _req, res, _next) => { console.error(error); if (error instanceof multer.MulterError) return fail(res, 400, error.code === "LIMIT_FILE_SIZE" ? "Files must be smaller than 50 MB." : "The upload could not be processed."); res.status(error.status || 500).json({ success: false, message: error.status ? error.message : "Something went wrong. Please try again." }); });
 
 const port = Number(process.env.PORT) || 4500;
-mongoose.connect(process.env.MONGO_URL).then(() => server.listen(port, () => console.log(`Mingo API listening on ${port}`))).catch((error) => { console.error("MongoDB connection failed. Check MONGO_URL in server/.env", error.message); process.exitCode = 1; });
+server.listen(port, () => console.log(`Mingo API listening on ${port}`));
+
+const sleep = (duration) => new Promise((resolve) => setTimeout(resolve, duration));
+const connectMongo = async () => {
+  let attempt = 0;
+  while (mongoose.connection.readyState !== 1) {
+    try {
+      if (!process.env.MONGO_URL) throw new Error("MONGO_URL is not configured.");
+      await mongoose.connect(process.env.MONGO_URL, { serverSelectionTimeoutMS: 10000 });
+      console.log("MongoDB connected.");
+    } catch (error) {
+      attempt += 1;
+      const delay = Math.min(15000, 1000 * (2 ** Math.min(attempt - 1, 4)));
+      console.error(`MongoDB is not ready (attempt ${attempt}); retrying in ${delay} ms.`, error.message);
+      await sleep(delay);
+    }
+  }
+};
+connectMongo().catch((error) => console.error("MongoDB reconnect loop stopped unexpectedly.", error));

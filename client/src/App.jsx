@@ -7,9 +7,14 @@ import Register from "./pages/Register";
 import Chat from "./pages/Chat";
 import ContactUs from "./pages/Contactus";
 import UserDashboard from "./pages/UserDashboard";
+import { useEffect } from "react";
 
 const App = () => {
   const path = useLocation().pathname;
+  useEffect(() => {
+    const splash = document.getElementById("app-boot-splash");
+    if (splash) requestAnimationFrame(() => splash.classList.add("is-gone"));
+  }, []);
   return (
     <>
       <Toaster position="top-center" toastOptions={{ duration: 3200, className: "mingo-toast" }} />
