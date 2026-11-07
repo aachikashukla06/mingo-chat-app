@@ -35,6 +35,8 @@ The **Project demo mode** in Study shows sample notes locally in the browser and
 
 The repository includes a Render Blueprint (`render.yaml`) that builds the client and server together and serves both from one public URL. Messages and shared media are stored in MongoDB (GridFS), so the app does not depend on local upload files.
 
+The browser caches the public app shell and versioned static assets so repeat visits can render while the free Render server wakes. Login, chat, media, and other account data are never cached by the service worker. Render's free web service may still take longer on the first visit after it has gone idle; eliminating that platform cold start requires an always-on hosting plan.
+
 1. Create a MongoDB Atlas cluster, a database user, and an IP access entry. Copy the Node.js connection string and add `/mingo` as the database name.
 2. In Google Cloud Console, create a project, enable **YouTube Data API v3**, and create an API key. Restrict the key to YouTube Data API v3 and keep it private. In Render, set `YOUTUBE_API_KEY` under the service's Environment settings. If using the Blueprint, provide it when prompted. Render reads `render.yaml`; provide the Atlas connection string when asked for `MONGO_URL`. The Blueprint generates `JWT_SECRET` and sets production mode.
 3. After Render creates the service, copy its outbound IP ranges from **Connect → Outbound** into the Atlas project's **Network Access** list. Atlas only accepts connections from addresses on that list.

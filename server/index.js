@@ -665,7 +665,7 @@ app.get("/study/status", requireAuth, (_req, res) => res.json({ success: true, d
 // API requests, Socket.IO, and the login cookie on one public address.
 const clientDist = path.resolve(__dirname, "../client/dist");
 if (process.env.NODE_ENV === "production") {
-  app.use(express.static(clientDist, { immutable: true, maxAge: "1y", setHeaders: (res, filePath) => { if (path.basename(filePath) === "index.html") res.setHeader("Cache-Control", "no-cache"); } }));
+  app.use(express.static(clientDist, { immutable: true, maxAge: "1y", setHeaders: (res, filePath) => { if (["index.html", "sw.js"].includes(path.basename(filePath))) res.setHeader("Cache-Control", "no-cache"); } }));
   app.use((req, res, next) => {
     if (req.method === "GET" && req.accepts("html") && fs.existsSync(path.join(clientDist, "index.html"))) {
       res.setHeader("Cache-Control", "no-cache");
